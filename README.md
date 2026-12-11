@@ -6,28 +6,31 @@
 > unerwartet schalten. **Nutzung auf eigene Gefahr:** erst in einer Testumgebung ausprobieren, Backup anlegen, Code vor dem Einsatz
 > selbst prüfen und keine sicherheitskritischen Abläufe (Heizung, Schlösser, Alarm, Wasser) darauf verlassen.
 
-Grafischer Drag-&-Drop-Editor für Automationen – ähnlich den Alexa-Routinen, aber mit
-Verzweigungen (Splitter), Zeitsteuerung und allen Geräten deiner Home-Assistant-Installation.
+Grafischer Drag-&-Drop-Editor für Automationen – ähnlich den Alexa-Routinen, aber mit Verzweigungen (Splitter),
+Zeitsteuerung, Schleifen und allen Geräten deiner Home-Assistant-Installation.
 
 ## Installation
 1. Ordner `custom_components/flowbuilder` nach `<config>/custom_components/` kopieren
-   (oder dieses Repo als benutzerdefiniertes Repository in HACS hinzufügen).
+   (oder dieses Repo als benutzerdefiniertes Repository in HACS hinzufügen). Benötigt Home Assistant ab 2024.10.
 2. Home Assistant neu starten.
 3. *Einstellungen → Geräte & Dienste → Integration hinzufügen → „Flow Builder“*.
 4. In der Seitenleiste erscheint **Flow Builder** (nur für Administratoren).
 
 ## Bedienung
-* Bausteine aus der linken Leiste auf die Fläche **ziehen** (oder anklicken).
+* Bausteine aus der linken Leiste auf die Fläche **ziehen** (oder anklicken). Zum Einstieg gibt es oben **Vorlagen**.
 * **Verbinden:** am Kreis rechts eines Bausteins ziehen und auf dem nächsten Baustein loslassen.
   Ein Ausgang darf mehrere Ziele haben – diese Pfade laufen **parallel**.
-* Baustein anklicken → rechts konfigurieren. `Entf` löscht Baustein bzw. Verbindung.
+* Baustein anklicken → rechts konfigurieren. Ein **⚠** am Baustein zeigt Probleme (nicht verbunden, Gerät/Dienst existiert nicht, …).
 * **Speichern**, dann **Aktiv** anhaken. „Jetzt ausführen“ testet den Flow; die Bausteine leuchten live
-  (gelb = läuft, grün = fertig, rot = Fehler). Unten links stehen die letzten Läufe.
+  (gelb = läuft, grün = fertig, rot = Fehler) und zeigen z. B. den geprüften Sensorwert. Unten links stehen die letzten Läufe mit allen Schritten.
+* Tastatur: `Strg+Z` / `Strg+Y` rückgängig/wiederholen, `Strg+C` / `Strg+V` kopieren/einfügen, `Entf` löscht.
+* **Export/Import** der Flows als JSON-Datei (Symbole oben) zum Teilen und als Sicherung.
+* Jeder Flow erscheint als Schalter `switch.flow_<name>` – damit lässt er sich in Dashboards und normalen Automationen an-/ausschalten.
 
 ### Bausteine
 | Gruppe | Baustein | Zweck |
 |---|---|---|
-| Auslöser | Gerät ändert Zustand | optional von/zu-Zustand und „Zustand halten für X Sek.“ |
+| Auslöser | Gerät ändert Zustand | Zustand **oder Attribut**, optional von/zu-Wert, **Schwelle** (über/unter, löst beim Überschreiten aus) und „halten für X Sek.“ |
 | | Uhrzeit | feste Uhrzeit an gewählten Wochentagen |
 | | Wiederholung | alle N Sekunden/Minuten/Stunden |
 | | Sonnenauf-/untergang | mit Versatz in Minuten |
@@ -35,19 +38,25 @@ Verzweigungen (Splitter), Zeitsteuerung und allen Geräten deiner Home-Assistant
 | Logik | **Splitter** | beliebig viele Pfade nach Sensorwert/Attribut/Template (gleich, größer, kleiner, zwischen, enthält, einer von …) + „Sonst“ |
 | | Wenn / Sonst | einfache Entscheidung |
 | | Zeitfenster prüfen | Ja/Nein, auch über Mitternacht (z. B. 22–06 Uhr) |
-| | Warten / Auf Zustand warten / Variable setzen | Ablaufsteuerung |
-| Aktionen | Einschalten / Ausschalten / Umschalten / Gerät steuern | beliebiger HA-Dienst |
+| | Warten | Pause; ab 30 Sek. übersteht sie einen Neustart von Home Assistant |
+| | Auf Zustand warten | mit Zeitlimit und eigenem „Zeit um“-Pfad |
+| | Zusammenführen | Pfade vereinen, läuft nur einmal weiter |
+| | Wiederholen | feste Anzahl oder „für jeden Eintrag“ (`{{ item }}`, `{{ repeat_index }}`) |
+| | Variable setzen | Wert für nachfolgende Schritte merken |
+| Aktionen | Einschalten / Ausschalten / Umschalten / Gerät steuern | beliebiger HA-Dienst auf Geräte, **Bereiche** oder **Labels**; Zeitlimit einstellbar |
 | | Benachrichtigung | `notify.*` oder Hinweis in HA |
 
 Texte und Dienstdaten unterstützen **Templates**, z. B. `Temperatur: {{ trigger.to_state.state }} °C`.
 
 ## Hinweise
-* Flows liegen in `.storage/flowbuilder.flows`. Laufende Pausen (Warten) gehen bei einem HA-Neustart verloren.
+* Flows liegen in `.storage/flowbuilder.flows`, die Lauf-Historie in `.storage/flowbuilder.runs`.
+* Auslöser werden erst scharf, wenn Home Assistant vollständig gestartet ist. Neu auftauchende Entitäten lösen **nicht** aus.
 * Speichern bricht gerade laufende Durchläufe dieses Flows ab und aktiviert die neuen Trigger.
-* Endlosschleifen werden nach 500 Schritten gestoppt.
+* „Auf Zustand warten“ überlebt keinen Neustart. Endlosschleifen werden nach 500 Schritten gestoppt.
 
 ## Tests
 ```bash
 pip install pytest-homeassistant-custom-component home-assistant-frontend
-pytest
+pytest                                   # Backend gegen echtes Home Assistant
+npm install --no-save playwright && node tests/ui/ui.test.js   # Editor im Browser (simuliertes HA)
 ```

@@ -29,15 +29,21 @@ const ONE = [{ id: 'out', label: '' }];
 const NODE_TYPES = {
   trigger_state: {
     cat: 'trigger', label: 'Gerät ändert Zustand', icon: 'mdi:flash', color: '#f59e0b',
-    desc: 'Startet, wenn ein Gerät oder Sensor seinen Zustand wechselt',
-    defaults: () => ({ entities: [], from: '', to: '', for_seconds: 0 }),
-    summary: (c) => (c.entities.length ? c.entities.join(', ') : 'Gerät wählen …') +
-      (c.to ? ` → ${c.to}` : '') + (c.for_seconds > 0 ? ` (${c.for_seconds}s)` : ''),
+    desc: 'Startet, wenn ein Gerät oder Sensor seinen Zustand, ein Attribut oder eine Schwelle ändert',
+    defaults: () => ({ entities: [], attribute: '', from: '', to: '', above: '', below: '', for_seconds: 0 }),
+    summary: (c) => {
+      const lim = [c.above !== '' && c.above != null ? `> ${c.above}` : '', c.below !== '' && c.below != null ? `< ${c.below}` : ''].filter(Boolean).join(' und ');
+      return [(c.entities || []).length ? c.entities.join(', ') : 'Gerät wählen …', c.attribute ? `Attribut ${c.attribute}` : '', lim,
+        c.to ? `→ ${c.to}` : '', c.for_seconds > 0 ? `(${c.for_seconds}s)` : ''].filter(Boolean).join(' · ');
+    },
     form: (u, c) => [
       u.entities('Geräte / Sensoren', c, 'entities'),
-      u.text('Von Zustand (optional)', c, 'from', { hint: 'leer = beliebig' }),
-      u.text('Zu Zustand (optional)', c, 'to', { hint: 'z. B. on, off, home, open' }),
-      u.number('Zustand halten für … Sekunden', c, 'for_seconds', { hint: '0 = sofort auslösen' }),
+      u.text('Attribut (optional)', c, 'attribute', { hint: 'leer = der Zustand selbst; z. B. battery, brightness, temperature' }),
+      u.text('Von Wert (optional)', c, 'from', { hint: 'leer = beliebig' }),
+      u.text('Zu Wert (optional)', c, 'to', { hint: 'z. B. on, off, home, open' }),
+      u.text('Schwelle: über … (optional)', c, 'above', { hint: 'löst aus, wenn der Wert diese Zahl überschreitet' }),
+      u.text('Schwelle: unter … (optional)', c, 'below', { hint: 'löst aus, wenn der Wert diese Zahl unterschreitet (z. B. Batterie < 20)' }),
+      u.number('Wert halten für … Sekunden', c, 'for_seconds', { hint: '0 = sofort auslösen' }),
     ],
   },
   trigger_time: {
@@ -107,7 +113,7 @@ const NODE_TYPES = {
     desc: 'Pausiert den Ablauf für eine Zeit',
     defaults: () => ({ amount: 30, unit: 'seconds' }),
     summary: (c) => `${c.amount} ${({ seconds: 'Sek.', minutes: 'Min.', hours: 'Std.' })[c.unit]}`,
-    form: (u, c) => [u.text('Dauer', c, 'amount', { hint: 'Zahl oder Vorlage' }), u.select('Einheit', c, 'unit', [['seconds', 'Sekunden'], ['minutes', 'Minuten'], ['hours', 'Stunden']])],
+    form: (u, c) => [u.text('Dauer', c, 'amount', { hint: 'Zahl oder Vorlage. Pausen ab 30 Sek. überstehen einen Neustart von Home Assistant.' }), u.select('Einheit', c, 'unit', [['seconds', 'Sekunden'], ['minutes', 'Minuten'], ['hours', 'Stunden']])],
   },
   wait_state: {
     cat: 'logic', label: 'Auf Zustand warten', icon: 'mdi:timer-sand-complete', color: '#8b5cf6',
@@ -125,23 +131,48 @@ const NODE_TYPES = {
     form: (u, c) => [u.text('Name', c, 'name'), u.textarea('Wert (Vorlage möglich)', c, 'value', { hint: 'z. B. {{ states("sensor.temp") }}' })],
   },
 
+  join: {
+    cat: 'logic', label: 'Zusammenführen', icon: 'mdi:call-merge', color: '#8b5cf6',
+    desc: 'Führt Pfade zusammen: läuft nur einmal weiter, auch wenn mehrere Pfade ankommen',
+    defaults: () => ({}), summary: () => 'nur der erste ankommende Pfad läuft weiter', form: () => [],
+  },
+  repeat: {
+    cat: 'logic', label: 'Wiederholen', icon: 'mdi:repeat', color: '#8b5cf6',
+    desc: 'Führt die Bausteine am Ausgang „Jeder Durchlauf“ mehrfach aus – oder einmal je Gerät/Eintrag',
+    defaults: () => ({ mode: 'count', count: 3, items: '' }),
+    ports: () => [{ id: 'each', label: 'Jeder Durchlauf' }, { id: 'done', label: 'Danach' }],
+    summary: (c) => (c.mode === 'items' ? `für jeden: ${c.items || '…'}` : `${c.count}× wiederholen`),
+    form: (u, c) => [
+      u.select('Wiederholen', c, 'mode', [['count', 'Eine feste Anzahl'], ['items', 'Für jeden Eintrag einer Liste']], true),
+      c.mode === 'items'
+        ? u.textarea('Liste', c, 'items', { hint: 'Kommagetrennt (light.a, light.b) oder Vorlage. Im Durchlauf: {{ item }}' })
+        : u.number('Anzahl', c, 'count', { min: 1, hint: 'Im Durchlauf: {{ repeat_index }} (0, 1, 2 …)' }),
+    ],
+  },
+
   action_service: {
     cat: 'action', label: 'Gerät steuern', icon: 'mdi:lightbulb-on-outline', color: '#10b981',
     desc: 'Ruft einen beliebigen Home-Assistant-Dienst auf',
-    defaults: () => ({ service: 'homeassistant.turn_on', entities: [], data: {} }),
-    summary: (c) => `${c.service || '…'}${c.entities.length ? ` → ${c.entities.join(', ')}` : ''}`,
+    defaults: () => ({ service: 'homeassistant.turn_on', entities: [], areas: [], labels: [], data: {}, timeout_seconds: 60 }),
+    summary: (c) => {
+      const t = [...(c.entities || []), ...(c.areas || []).map((a) => `Bereich ${a}`), ...(c.labels || []).map((l) => `Label ${l}`)];
+      return `${c.service || '…'}${t.length ? ` → ${t.join(', ')}` : ''}`;
+    },
     form: (u, c) => [
       u.service('Dienst', c, 'service'),
       u.entities('Geräte', c, 'entities'),
+      u.ids('Bereiche (alle Geräte darin)', c, 'areas', 'areas'),
+      u.ids('Labels', c, 'labels', 'labels'),
       u.json('Zusätzliche Daten (JSON)', c, 'data', { hint: 'z. B. {"brightness_pct": 40}' }),
+      u.number('Zeitlimit (Sekunden)', c, 'timeout_seconds', { hint: 'bricht ab, wenn der Dienst so lange hängt' }),
     ],
   },
   on: { alias: 'action_service', cat: 'action', label: 'Einschalten', icon: 'mdi:toggle-switch', color: '#10b981', desc: 'Schaltet Geräte ein',
-    defaults: () => ({ service: 'homeassistant.turn_on', entities: [], data: {} }) },
+    defaults: () => ({ service: 'homeassistant.turn_on', entities: [], areas: [], labels: [], data: {}, timeout_seconds: 60 }) },
   off: { alias: 'action_service', cat: 'action', label: 'Ausschalten', icon: 'mdi:toggle-switch-off-outline', color: '#10b981', desc: 'Schaltet Geräte aus',
-    defaults: () => ({ service: 'homeassistant.turn_off', entities: [], data: {} }) },
+    defaults: () => ({ service: 'homeassistant.turn_off', entities: [], areas: [], labels: [], data: {}, timeout_seconds: 60 }) },
   toggle: { alias: 'action_service', cat: 'action', label: 'Umschalten', icon: 'mdi:swap-horizontal', color: '#10b981', desc: 'Wechselt zwischen an und aus',
-    defaults: () => ({ service: 'homeassistant.toggle', entities: [], data: {} }) },
+    defaults: () => ({ service: 'homeassistant.toggle', entities: [], areas: [], labels: [], data: {}, timeout_seconds: 60 }) },
   action_notify: {
     cat: 'action', label: 'Benachrichtigung', icon: 'mdi:bell-ring-outline', color: '#10b981',
     desc: 'Sendet eine Nachricht (Handy-App, Telegram, …)',
@@ -155,6 +186,32 @@ const realType = (key) => NODE_TYPES[key].alias || key;
 const typeDef = (type) => NODE_TYPES[type];
 const portsOf = (node) => { const d = typeDef(node.type); return d.ports ? d.ports(node.config) : ONE; };
 const isTrigger = (type) => type.startsWith('trigger_');
+
+/* ------------------------------------------------------------------ Vorlagen */
+const mk = (key, x, y, over = {}) => ({ id: uid(), type: realType(key), x, y, config: { ...NODE_TYPES[key].defaults(), ...over } });
+const link = (n, pairs) => pairs.map(([a, port, b]) => ({ id: uid(), from: n[a].id, fromPort: port, to: n[b].id }));
+const TEMPLATES = {
+  motion: { label: 'Licht bei Bewegung (nachts)', build() {
+    const n = [mk('trigger_state', 40, 40, { to: 'on' }), mk('cond_time', 340, 40), mk('on', 620, 20), mk('delay', 620, 170, { amount: 5, unit: 'minutes' }), mk('off', 620, 320)];
+    return { name: 'Licht bei Bewegung', nodes: n, edges: link(n, [[0, 'out', 1], [1, 'yes', 2], [2, 'out', 3], [3, 'out', 4]]) };
+  } },
+  temp: { label: 'Temperatur-Splitter', build() {
+    const n = [mk('trigger_interval', 40, 60, { every: 10, unit: 'minutes' }), mk('split', 340, 40),
+      mk('action_notify', 650, 0, { message: 'Zu kalt: {{ states("sensor.temperatur") }} °C' }),
+      mk('action_notify', 650, 170, { message: 'Angenehm: {{ states("sensor.temperatur") }} °C' }),
+      mk('action_notify', 650, 340, { message: 'Zu warm: {{ states("sensor.temperatur") }} °C' })];
+    const [c1, c2, c3] = n[1].config.cases.map((k) => k.id);
+    return { name: 'Temperatur-Splitter', nodes: n, edges: link(n, [[0, 'out', 1], [1, c1, 2], [1, c2, 3], [1, c3, 4]]) };
+  } },
+  door: { label: 'Tür zu lange offen', build() {
+    const n = [mk('trigger_state', 40, 40, { to: 'on', for_seconds: 300 }), mk('action_notify', 340, 40, { message: 'Die Tür ist seit 5 Minuten offen!' })];
+    return { name: 'Tür zu lange offen', nodes: n, edges: link(n, [[0, 'out', 1]]) };
+  } },
+  morning: { label: 'Werktags um 7 Uhr einschalten', build() {
+    const n = [mk('trigger_time', 40, 40, { time: '07:00:00', weekdays: [0, 1, 2, 3, 4] }), mk('on', 340, 40)];
+    return { name: 'Morgenroutine', nodes: n, edges: link(n, [[0, 'out', 1]]) };
+  } },
+};
 
 /* ------------------------------------------------------------------ Styles */
 const STYLE = `
@@ -226,6 +283,10 @@ svg.edges path.tmp{stroke:var(--fb-accent);stroke-dasharray:6 4}
 .log div{padding:3px 10px;border-top:1px solid var(--fb-line)}
 .ok-t{color:#10b981}.err-t{color:#e53935}
 .warn{background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:4px 12px;font-size:12px}
+.badge{margin-left:auto;display:none;background:#fff;color:#b45309;border-radius:10px;padding:0 6px;font-size:12px;cursor:help}
+.issues{background:#fff3cd;color:#664d03;border-radius:8px;padding:8px 10px;font-size:12.5px;margin-bottom:12px}
+.ni{padding:0 10px 6px;font-size:12px;color:var(--fb-accent);word-break:break-word}.ni:empty{display:none}
+.log details{border-top:1px solid var(--fb-line)}.log details summary{font-weight:400;padding:3px 10px}.log details div{padding-left:22px}
 .hintbar{position:absolute;left:50%;top:10px;transform:translateX(-50%);background:var(--fb-card);border:1px solid var(--fb-line);border-radius:20px;padding:4px 14px;font-size:12px;color:var(--fb-sub);pointer-events:none}
 @media(max-width:900px){.palette{width:64px}.pitem span.t{display:none}.inspector{width:240px}}
 `;
@@ -289,12 +350,25 @@ class FlowBuilderPanel extends HTMLElement {
   _afterFlowChange() {
     this.$name.value = this.flow.name;
     this.$enabled.checked = this.flow.enabled;
-    this._renderFlowSelect(); this._renderAll(); this._status();
+    this._renderFlowSelect(); this._renderAll(); this._histReset(); this._status(); this._refreshRuns();
   }
-  _markDirty() { this.dirty = true; this._status(); }
+  /** immediate = Strukturänderung (eigener Undo-Schritt); sonst werden Tipp-Eingaben gebündelt. */
+  _markDirty(immediate = false) {
+    this.dirty = true; this._status(); this._updateBadges();
+    clearTimeout(this._ht);
+    if (immediate) this._histPush(); else this._ht = setTimeout(() => this._histPush(), 400);
+  }
   _status(text) {
-    const noTrig = this.flow && this.flow.nodes.length && !this.flow.nodes.some((n) => isTrigger(n.type));
-    this.$status.textContent = text || (this.dirty ? '● Ungespeichert' : (noTrig ? '⚠ Kein Auslöser im Flow' : (this.flow && this.flow.id ? 'Gespeichert' : '')));
+    let msg = text;
+    const f = this.flow;
+    if (!msg && f) {
+      const n = f.nodes.reduce((a, x) => a + this._issues(x).length, 0);
+      const noTrig = f.nodes.length && !f.nodes.some((x) => isTrigger(x.type));
+      msg = this.dirty ? '● Ungespeichert' : (f.id ? 'Gespeichert' : '');
+      if (noTrig) msg += ' · ⚠ Kein Auslöser';
+      else if (n) msg += ` · ⚠ ${n} Hinweis${n > 1 ? 'e' : ''}`;
+    }
+    this.$status.textContent = msg || '';
   }
   async _save() {
     this.flow.name = this.$name.value.trim() || 'Neuer Flow';
@@ -330,6 +404,8 @@ class FlowBuilderPanel extends HTMLElement {
     if (!el) return;
     el.classList.remove('run', 'ok', 'err');
     el.classList.add({ start: 'run', done: 'ok', error: 'err' }[d.status]);
+    const ni = el.querySelector('.ni');
+    if (ni) ni.textContent = d.status === 'done' ? (d.info || '') : d.status === 'error' ? '⚠ ' + d.message : '';
     clearTimeout(el._t);
     el._t = setTimeout(() => el.classList.remove('run', 'ok', 'err'), d.status === 'start' ? 60000 : 2500);
     if (d.status === 'error') this._status('Fehler: ' + d.message);
@@ -341,12 +417,16 @@ class FlowBuilderPanel extends HTMLElement {
   }
   _renderLog() {
     const wasOpen = this.$log.open;
+    const label = (id) => { const n = this._node(id); return n ? typeDef(n.type).label : id; };
     this.$log.replaceChildren(h('summary', {}, `Letzte Läufe (${this._runs.length})`),
       ...this._runs.slice(0, 15).map((r) => {
-        const err = r.steps.find((s) => s.status === 'error');
-        return h('div', {}, new Date(r.started).toLocaleTimeString(), ' · ',
-          h('span', { class: r.status === 'ok' ? 'ok-t' : r.status === 'error' ? 'err-t' : '' }, r.status),
-          ` · ${r.steps.length} Schritte`, err ? ` · ${err.msg}` : '');
+        const t = r.trigger || {};
+        return h('details', {},
+          h('summary', {}, new Date(r.started).toLocaleTimeString(), ' · ',
+            h('span', { class: r.status === 'ok' ? 'ok-t' : r.status === 'error' ? 'err-t' : '' }, r.status),
+            t.entity_id ? ` · ${t.entity_id}${t.to != null ? ' → ' + t.to : ''}` : (t.platform ? ` · ${t.platform}` : '')),
+          ...r.steps.map((s) => h('div', { class: s.status === 'error' ? 'err-t' : '' }, `${label(s.node)}: ${s.msg}`)),
+          r.error ? h('div', { class: 'err-t' }, r.error) : null);
       }));
     this.$log.open = wasOpen;
   }
@@ -360,9 +440,16 @@ class FlowBuilderPanel extends HTMLElement {
     this.$enabled = h('input', { type: 'checkbox', onChange: () => { this._markDirty(); } });
     this.$select = h('select', { onChange: (e) => (e.target.value === '__new' ? this._newFlow() : this._openFlow(e.target.value)) });
     this.$status = h('span', { class: 'status' });
+    this.$undo = h('button', { class: 'btn', title: 'Rückgängig (Strg+Z)', onClick: () => this._undo() }, h('ha-icon', { icon: 'mdi:undo' }));
+    this.$redo = h('button', { class: 'btn', title: 'Wiederholen (Strg+Y)', onClick: () => this._redo() }, h('ha-icon', { icon: 'mdi:redo' }));
+    this.$tpl = h('select', { title: 'Mit einer Vorlage starten', onChange: (e) => { const k = e.target.value; e.target.value = ''; if (k) this._useTemplate(k); } },
+      h('option', { value: '' }, 'Vorlage …'), ...Object.entries(TEMPLATES).map(([k, t]) => h('option', { value: k }, t.label)));
+    this.$file = h('input', { type: 'file', accept: '.json,application/json', style: 'display:none', onChange: (e) => this._import(e.target.files[0], e.target) });
     const header = h('header', {},
       h('h1', {}, 'Flow Builder'), this.$select, this.$name,
-      h('label', { class: 'switch' }, this.$enabled, 'Aktiv'),
+      h('label', { class: 'switch' }, this.$enabled, 'Aktiv'), this.$undo, this.$redo, this.$tpl,
+      h('button', { class: 'btn', title: 'Flow als Datei exportieren', onClick: () => this._export() }, h('ha-icon', { icon: 'mdi:export' })),
+      h('button', { class: 'btn', title: 'Flow aus Datei importieren', onClick: () => this.$file.click() }, h('ha-icon', { icon: 'mdi:import' })), this.$file,
       h('span', { class: 'sp' }), this.$status,
       h('button', { class: 'btn', onClick: () => this._run() }, h('ha-icon', { icon: 'mdi:play' }), 'Jetzt ausführen'),
       h('button', { class: 'btn primary', onClick: () => this._save() }, h('ha-icon', { icon: 'mdi:content-save' }), 'Speichern'),
@@ -460,7 +547,13 @@ class FlowBuilderPanel extends HTMLElement {
   _keydown(e) {
     const a = this.shadowRoot.activeElement;
     if (a && ['INPUT', 'TEXTAREA', 'SELECT'].includes(a.tagName)) return;
-    if ((e.key === 'Delete' || e.key === 'Backspace') && this.sel) { e.preventDefault(); this._deleteSelection(); }
+    if (!this.isConnected || !this.offsetParent) return;
+    const mod = e.ctrlKey || e.metaKey; const k = e.key.toLowerCase();
+    if (mod && k === 'z') { e.preventDefault(); e.shiftKey ? this._redo() : this._undo(); }
+    else if (mod && k === 'y') { e.preventDefault(); this._redo(); }
+    else if (mod && k === 'c' && this.sel && this.sel.kind === 'node') { this._clip = JSON.parse(JSON.stringify(this._node(this.sel.id))); }
+    else if (mod && k === 'v' && this._clip) { e.preventDefault(); this._dup(this._clip); }
+    else if ((e.key === 'Delete' || e.key === 'Backspace') && this.sel) { e.preventDefault(); this._deleteSelection(); }
   }
 
   /* ---------------- Modell-Operationen ---------------- */
@@ -469,7 +562,7 @@ class FlowBuilderPanel extends HTMLElement {
     const d = NODE_TYPES[key];
     const node = { id: uid(), type: realType(key), x: Math.round(x / 10) * 10, y: Math.round(y / 10) * 10, config: d.defaults() };
     this.flow.nodes.push(node);
-    this._markDirty(); this._renderAll(); this._select({ kind: 'node', id: node.id });
+    this._markDirty(true); this._renderAll(); this._select({ kind: 'node', id: node.id });
   }
   _deleteSelection() {
     if (!this.sel) return;
@@ -477,7 +570,7 @@ class FlowBuilderPanel extends HTMLElement {
       this.flow.nodes = this.flow.nodes.filter((n) => n.id !== this.sel.id);
       this.flow.edges = this.flow.edges.filter((e) => e.from !== this.sel.id && e.to !== this.sel.id);
     } else this.flow.edges = this.flow.edges.filter((e) => e.id !== this.sel.id);
-    this.sel = null; this._markDirty(); this._renderAll();
+    this.sel = null; this._markDirty(true); this._renderAll();
   }
   _select(sel) {
     this.sel = sel;
@@ -490,7 +583,7 @@ class FlowBuilderPanel extends HTMLElement {
     const target = this._node(to);
     if (!target || isTrigger(target.type)) return;
     this.flow.edges.push({ id: uid(), from, fromPort, to });
-    this._markDirty(); this._renderEdges();
+    this._markDirty(true); this._renderEdges();
   }
   /** Nach Konfigurationsänderung: Zusammenfassung und ggf. Ports aktualisieren. */
   _touch(node, structural = false) {
@@ -507,7 +600,7 @@ class FlowBuilderPanel extends HTMLElement {
   }
 
   /* ---------------- Rendering ---------------- */
-  _renderAll() { this._renderNodes(); this._renderEdges(); this._renderInspector(); this._applyView(); this.$empty.style.display = this.flow.nodes.length ? 'none' : ''; this._refreshRuns(); }
+  _renderAll() { this._renderNodes(); this._renderEdges(); this._renderInspector(); this._applyView(); this.$empty.style.display = this.flow.nodes.length ? 'none' : ''; }
   _renderFlowSelect() {
     this.$select.replaceChildren(
       ...this.flows.map((f) => h('option', { value: f.id, ...(this.flow && this.flow.id === f.id ? { selected: true } : {}) }, (f.enabled ? '● ' : '○ ') + f.name)),
@@ -518,13 +611,14 @@ class FlowBuilderPanel extends HTMLElement {
     this.$world.querySelectorAll('.node').forEach((n) => n.remove());
     this.$empty.style.display = this.flow.nodes.length ? 'none' : '';
     for (const node of this.flow.nodes) this.$world.append(this._nodeEl(node));
+    this._updateBadges();
   }
   _nodeEl(node) {
     const d = typeDef(node.type);
     const el = h('div', { class: 'node' + (this.sel && this.sel.id === node.id ? ' sel' : ''), 'data-id': node.id, style: `left:${node.x}px;top:${node.y}px` });
-    const head = h('div', { class: 'nh', style: `background:${d.color}` }, h('ha-icon', { icon: d.icon, style: '--mdc-icon-size:18px' }), d.label);
+    const head = h('div', { class: 'nh', style: `background:${d.color}` }, h('ha-icon', { icon: d.icon, style: '--mdc-icon-size:18px' }), d.label, h('span', { class: 'badge' }, '⚠'));
     head.addEventListener('pointerdown', (e) => this._dragNode(e, node, el));
-    el.append(head, h('div', { class: 'nb' }, d.summary(node.config)));
+    el.append(head, h('div', { class: 'nb' }, d.summary(node.config)), h('div', { class: 'ni' }));
     if (!isTrigger(node.type)) {
       const inDot = h('div', { class: 'dot in-dot', 'data-in': node.id });
       el.append(inDot);
@@ -550,7 +644,7 @@ class FlowBuilderPanel extends HTMLElement {
       node.y = Math.round((start.ny + (m.clientY - start.y) / this.zoom) / 10) * 10;
       el.style.left = node.x + 'px'; el.style.top = node.y + 'px'; this._renderEdges();
     };
-    const up = () => { document.removeEventListener('pointermove', move); document.removeEventListener('pointerup', up); if (moved) this._markDirty(); };
+    const up = () => { document.removeEventListener('pointermove', move); document.removeEventListener('pointerup', up); if (moved) this._markDirty(true); };
     document.addEventListener('pointermove', move); document.addEventListener('pointerup', up);
   }
   _dragEdge(e, node, port, dot) {
@@ -603,6 +697,112 @@ class FlowBuilderPanel extends HTMLElement {
       hit.addEventListener('pointerdown', (ev) => { ev.stopPropagation(); this._select({ kind: 'edge', id: e.id }); });
       this.$edges.append(vis, hit);
     }
+    this._updateBadges();
+  }
+
+  /* ---------------- Verlauf (Rückgängig/Wiederholen), Kopieren ---------------- */
+  _snap() { return JSON.stringify({ nodes: this.flow.nodes, edges: this.flow.edges }); }
+  _histReset() { clearTimeout(this._ht); this._hist = [this._snap()]; this._hpos = 0; this._updateUndo(); }
+  _histPush() {
+    clearTimeout(this._ht);
+    if (!this.flow) return;
+    const snap = this._snap();
+    if (snap === this._hist[this._hpos]) return;
+    this._hist = this._hist.slice(0, this._hpos + 1); this._hist.push(snap);
+    if (this._hist.length > 100) this._hist.shift();
+    this._hpos = this._hist.length - 1; this._updateUndo();
+  }
+  _updateUndo() {
+    if (!this.$undo) return;
+    this.$undo.disabled = this._hpos <= 0; this.$redo.disabled = this._hpos >= this._hist.length - 1;
+  }
+  _undo() { this._histPush(); if (this._hpos > 0) { this._hpos--; this._restore(); } }
+  _redo() { clearTimeout(this._ht); if (this._hpos < this._hist.length - 1) { this._hpos++; this._restore(); } }
+  _restore() {
+    const st = JSON.parse(this._hist[this._hpos]);
+    this.flow.nodes = st.nodes; this.flow.edges = st.edges;
+    if (this.sel && !(this.sel.kind === 'node' ? this._node(this.sel.id) : this.flow.edges.some((e) => e.id === this.sel.id))) this.sel = null;
+    this.dirty = true; this._renderAll(); this._status(); this._updateUndo();
+  }
+  _dup(src) {
+    const n = JSON.parse(JSON.stringify(src));
+    n.id = uid(); n.x += 40; n.y += 40;
+    if (n.config.cases) n.config.cases.forEach((k) => { k.id = uid(); });
+    this.flow.nodes.push(n);
+    this._markDirty(true); this._renderAll(); this._select({ kind: 'node', id: n.id });
+  }
+
+  /* ---------------- Hinweise (Validierung) ---------------- */
+  _issues(node) {
+    const out = []; const c = node.config || {}; const t = node.type;
+    const states = (this._hass && this._hass.states) || {}; const services = (this._hass && this._hass.services) || {};
+    const known = (id) => !id || states[id];
+    const hasIn = this.flow.edges.some((e) => e.to === node.id);
+    const outs = (port) => this.flow.edges.some((e) => e.from === node.id && e.fromPort === port);
+    if (isTrigger(t)) { if (!this.flow.edges.some((e) => e.from === node.id)) out.push('Noch nichts verbunden – der Auslöser startet keine Aktion'); }
+    else if (!hasIn) out.push('Nicht verbunden – wird nie ausgeführt');
+    if (t === 'trigger_state') {
+      if (!(c.entities || []).length) out.push('Kein Gerät gewählt');
+      (c.entities || []).filter((e) => !known(e)).forEach((e) => out.push(`Gerät „${e}“ existiert nicht`));
+    }
+    if (t === 'trigger_time' && !(c.weekdays || []).length) out.push('Kein Wochentag gewählt');
+    if (t === 'split') {
+      if (c.source !== 'template') { if (!c.entity_id) out.push('Kein Gerät gewählt'); else if (!known(c.entity_id)) out.push(`Gerät „${c.entity_id}“ existiert nicht`); }
+      if (c.source === 'attribute' && !c.attribute) out.push('Attribut fehlt');
+      if (c.source === 'template' && !c.template) out.push('Vorlage fehlt');
+      if (!c.cases.length) out.push('Kein Fall definiert');
+      portsOf(node).filter((p) => p.id !== 'else' && !outs(p.id)).forEach((p) => out.push(`Pfad „${p.label}“ ist nicht verbunden`));
+    }
+    if (t === 'wait_state') { if (!c.entity_id) out.push('Kein Gerät gewählt'); else if (!known(c.entity_id)) out.push(`Gerät „${c.entity_id}“ existiert nicht`); }
+    if (t === 'action_service') {
+      const [dom, svc] = String(c.service || '').split('.');
+      if (!c.service) out.push('Kein Dienst gewählt');
+      else if (!(services[dom] && services[dom][svc])) out.push(`Dienst „${c.service}“ existiert nicht`);
+      if (/^homeassistant\./.test(c.service || '') && !(c.entities || []).length && !(c.areas || []).length && !(c.labels || []).length) out.push('Kein Gerät gewählt');
+      (c.entities || []).filter((e) => !known(e)).forEach((e) => out.push(`Gerät „${e}“ existiert nicht`));
+    }
+    if (t === 'action_notify' && !c.message) out.push('Nachricht ist leer');
+    if (t === 'repeat' && c.mode === 'items' && !c.items) out.push('Liste ist leer');
+    return out;
+  }
+  _updateBadges() {
+    if (!this.flow || !this.$world) return;
+    for (const node of this.flow.nodes) {
+      const b = this.$world.querySelector(`[data-id="${node.id}"] .badge`); if (!b) continue;
+      const issues = this._issues(node);
+      b.style.display = issues.length ? 'inline-block' : 'none'; b.title = issues.join('\n');
+    }
+  }
+
+  /* ---------------- Vorlagen, Export, Import ---------------- */
+  _useTemplate(key) {
+    if (!this._confirmDiscard()) return;
+    const t = TEMPLATES[key]; const f = t.build();
+    this.flow = { id: null, name: f.name, enabled: false, nodes: f.nodes, edges: f.edges };
+    this.sel = null; this._afterFlowChange(); this._fit();
+    this.dirty = true; this._status('Vorlage geladen – Geräte auswählen und speichern');
+  }
+  _export() {
+    const data = { format: 'flowbuilder', version: 1, name: this.$name.value, nodes: this.flow.nodes, edges: this.flow.edges };
+    const a = h('a', { href: URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })), download: `${(this.$name.value || 'flow').replace(/[^\w-]+/g, '_')}.json` });
+    this.shadowRoot.append(a); a.click(); a.remove();
+  }
+  async _import(file, input) {
+    input.value = '';
+    if (!file) return;
+    try {
+      const d = JSON.parse(await file.text());
+      if (!Array.isArray(d.nodes) || !Array.isArray(d.edges || [])) throw new Error('Keine gültige Flow-Datei');
+      for (const n of d.nodes) {
+        if (!NODE_TYPES[n.type] || NODE_TYPES[n.type].alias) throw new Error('Unbekannter Baustein: ' + n.type);
+        n.id = String(n.id || uid()); n.x = Number(n.x) || 0; n.y = Number(n.y) || 0;
+        n.config = { ...NODE_TYPES[n.type].defaults(), ...(n.config || {}) };
+      }
+      if (!this._confirmDiscard()) return;
+      this.flow = { id: null, name: String(d.name || 'Import'), enabled: false, nodes: d.nodes, edges: d.edges || [] };
+      this.sel = null; this._afterFlowChange(); this._fit();
+      this.dirty = true; this._status('Importiert – prüfen und speichern');
+    } catch (e) { alert('Import fehlgeschlagen: ' + e.message); }
   }
 
   /* ---------------- Inspector ---------------- */
@@ -616,8 +816,13 @@ class FlowBuilderPanel extends HTMLElement {
     }
     const node = this._node(this.sel.id); if (!node) return;
     const d = typeDef(node.type);
-    box.append(h('h2', {}, d.label), h('div', { class: 'desc' }, d.desc), ...d.form(this._ui(node), node.config, node),
-      h('button', { class: 'btn danger', onClick: () => this._deleteSelection() }, h('ha-icon', { icon: 'mdi:delete' }), 'Baustein löschen'));
+    const issues = this._issues(node);
+    box.append(h('h2', {}, d.label), h('div', { class: 'desc' }, d.desc),
+      issues.length ? h('div', { class: 'issues' }, ...issues.map((i) => h('div', {}, '⚠ ' + i))) : null,
+      ...d.form(this._ui(node), node.config, node),
+      h('div', { style: 'display:flex;gap:8px;margin-top:8px' },
+        h('button', { class: 'btn', onClick: () => this._dup(node) }, h('ha-icon', { icon: 'mdi:content-copy' }), 'Duplizieren'),
+        h('button', { class: 'btn danger', onClick: () => this._deleteSelection() }, h('ha-icon', { icon: 'mdi:delete' }), 'Löschen')));
   }
 
   _ui(node) {
@@ -646,6 +851,7 @@ class FlowBuilderPanel extends HTMLElement {
         return field(label, h('div', {}, dl(id, entityList()), h('input', { type: 'text', list: id, value: c[key] || '', placeholder: 'z. B. light.wohnzimmer', onInput: (e) => { c[key] = e.target.value.trim(); self._touch(node); } })));
       },
       entities: (label, c, key) => {
+        if (!Array.isArray(c[key])) c[key] = [];
         const id = 'dl' + uid();
         const chips = h('div', { class: 'chips' });
         const draw = () => chips.replaceChildren(...c[key].map((en) => h('span', { class: 'chip', title: (hass().states[en] || { attributes: {} }).attributes.friendly_name || '' }, en,
@@ -656,6 +862,26 @@ class FlowBuilderPanel extends HTMLElement {
         input.addEventListener('keydown', (e) => { if (e.key === 'Enter') add(); });
         draw();
         return field(label, h('div', {}, chips, dl(id, entityList()), input));
+      },
+      ids: (label, c, key, source) => {
+        if (!Array.isArray(c[key])) c[key] = [];
+        const reg = hass()[source] || {};
+        const items = Object.entries(reg).map(([id, o]) => [id, o.name || o.label || id]);
+        if (!items.length) return document.createComment('keine ' + source);
+        const id = 'dl' + uid(); const chips = h('div', { class: 'chips' });
+        const nameOf = (v) => (reg[v] && (reg[v].name || reg[v].label)) || v;
+        const draw = () => chips.replaceChildren(...c[key].map((v) => h('span', { class: 'chip' }, nameOf(v),
+          h('b', { onClick: () => { c[key] = c[key].filter((x) => x !== v); draw(); self._touch(node); } }, '×'))));
+        const input = h('input', { type: 'text', list: id, placeholder: 'Auswählen …' });
+        const add = () => {
+          const typed = input.value.trim().toLowerCase();
+          const hit = items.find(([i, n]) => i.toLowerCase() === typed || String(n).toLowerCase() === typed);
+          if (hit && !c[key].includes(hit[0])) { c[key] = [...c[key], hit[0]]; draw(); self._touch(node); }
+          input.value = '';
+        };
+        input.addEventListener('change', add); input.addEventListener('keydown', (e) => { if (e.key === 'Enter') add(); });
+        draw();
+        return field(label, h('div', {}, chips, dl(id, items.map(([i, n]) => [n, i])), input));
       },
       service: (label, c, key) => {
         const id = 'dl' + uid();

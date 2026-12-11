@@ -1,0 +1,114 @@
+// Browser-Test mit simuliertem Home Assistant:  node tests/ui/ui.test.js   (benötigt playwright)
+const { chromium } = require('playwright');
+const path = require('path');
+const assert = require('assert');
+
+(async () => {
+  const b = await chromium.launch();
+  const p = await b.newPage({ viewport: { width: 1500, height: 900 }, acceptDownloads: true });
+  const errs = [];
+  p.on('pageerror', (e) => errs.push(e.message));
+  p.on('console', (m) => m.type() === 'error' && errs.push(m.text()));
+  p.on('dialog', (d) => d.accept());
+  await p.goto('file://' + path.join(__dirname, 'page.html'));
+  await p.waitForTimeout(400);
+
+  const nodes = p.locator('flowbuilder-panel .node');
+  const cv = p.locator('flowbuilder-panel .canvas');
+  const drop = (text, x, y) => p.locator('flowbuilder-panel .pitem', { hasText: text }).dragTo(cv, { targetPosition: { x, y } });
+  const click = (sel, opt) => p.locator('flowbuilder-panel ' + sel, opt);
+
+  // 1) Drag & Drop + Verbinden
+  await drop('Gerät ändert Zustand', 80, 120);
+  await drop('Splitter', 420, 100);
+  await drop('Einschalten', 800, 80);
+  assert.equal(await nodes.count(), 3, 'drei Bausteine');
+  async function connect(from, port, to) {
+    const a = await nodes.nth(from).locator(`[data-port="${port}"]`).boundingBox();
+    const t = await nodes.nth(to).boundingBox();
+    await p.mouse.move(a.x + 8, a.y + 8); await p.mouse.down(); await p.mouse.move(t.x + 20, t.y + 40, { steps: 6 }); await p.mouse.up();
+  }
+  const ports = await nodes.nth(1).locator('[data-port]').evaluateAll((e) => e.map((x) => x.dataset.port));
+  await connect(0, 'out', 1); await connect(1, ports[0], 2);
+
+  // 2) Hinweise: Auslöser ohne Gerät, Aktion ohne Ziel
+  const badge = (i) => nodes.nth(i).locator('.badge');
+  assert.ok(await badge(0).isVisible(), 'Hinweis am Auslöser');
+  assert.match(await badge(0).getAttribute('title'), /Kein Gerät gewählt/);
+  assert.match(await click('header .status').innerText(), /Hinweis/);
+  await nodes.nth(0).locator('.nh').click();
+  const ent = click('.inspector input[list]').first();
+  await ent.fill('sensor.temp'); await ent.press('Enter');
+  assert.ok(!(await badge(0).isVisible()), 'Hinweis verschwindet nach Auswahl');
+
+  // 3) neue Felder (Attribut, Schwelle) im Auslöser
+  await p.locator('flowbuilder-panel .inspector .field', { hasText: 'Schwelle: unter' }).locator('input').fill('20');
+  await p.locator('flowbuilder-panel .inspector .field', { hasText: 'Attribut (optional)' }).locator('input').fill('battery');
+
+  // 4) Bereiche/Labels im Aktionsbaustein
+  await nodes.nth(2).locator('.nh').click();
+  const area = p.locator('flowbuilder-panel .inspector .field', { hasText: 'Bereiche' }).locator('input');
+  await area.fill('Küche'); await area.press('Enter');
+  assert.ok(await p.locator('flowbuilder-panel .inspector .chip', { hasText: 'Küche' }).count(), 'Bereich als Chip');
+
+  // 5) Duplizieren, Kopieren/Einfügen, Rückgängig/Wiederholen
+  await click('.inspector button', { hasText: 'Duplizieren' }).click();
+  assert.equal(await nodes.count(), 4, 'dupliziert');
+  await p.waitForTimeout(500);
+  await click('header button[title^="Rückgängig"]').click();
+  assert.equal(await nodes.count(), 3, 'rückgängig');
+  await click('header button[title^="Wiederholen"]').click();
+  assert.equal(await nodes.count(), 4, 'wiederholen');
+  await nodes.nth(3).locator('.nh').click();
+  await p.keyboard.press('Delete');
+  assert.equal(await nodes.count(), 3, 'Entf löscht');
+  await nodes.nth(2).locator('.nh').click();
+  await p.keyboard.press('Control+c'); await p.keyboard.press('Control+v');
+  assert.equal(await nodes.count(), 4, 'Einfügen');
+
+  // 6) Neue Bausteine: Zusammenführen, Wiederholen (zwei Ausgänge)
+  await drop('Wiederholen', 300, 500);
+  await drop('Zusammenführen', 600, 500);
+  const rep = nodes.nth(4);
+  assert.deepEqual(await rep.locator('[data-port]').evaluateAll((e) => e.map((x) => x.dataset.port)), ['each', 'done']);
+
+  // 7) Speichern; Server bekommt neue Felder
+  await p.locator('flowbuilder-panel header input[type=checkbox]').check();
+  await click('header .primary').click(); await p.waitForTimeout(300);
+  const flow = await p.evaluate(() => window.saved[0]);
+  assert.equal(flow.nodes[0].config.below, '20');
+  assert.equal(flow.nodes[0].config.attribute, 'battery');
+  assert.deepEqual(flow.nodes[2].config.areas, ['kueche']);
+  assert.ok(flow.enabled);
+
+  // 8) Live-Info am Baustein und Lauf-Protokoll
+  await p.evaluate(() => { window.runs = [{ id: 'r', flow_id: 'abc', started: new Date().toISOString(), status: 'ok', trigger: { platform: 'state', entity_id: 'sensor.temp', to: '21' }, steps: [{ node: window.saved[0].nodes[1].id, type: 'split', status: 'ok', msg: 'Wert: 21' }] }]; });
+  await p.evaluate(() => window.emit({ data: { flow_id: 'abc', node_id: window.saved[0].nodes[1].id, status: 'done', info: 'Wert: 21' } }));
+  assert.equal(await nodes.nth(1).locator('.ni').innerText(), 'Wert: 21');
+  await p.evaluate(() => window.emit({ data: { flow_id: 'abc', node_id: '', status: 'finished' } }));
+  await p.waitForTimeout(200);
+  await click('.log').evaluate((e) => { e.open = true; e.querySelectorAll('details').forEach((d) => (d.open = true)); });
+  assert.match(await click('.log').innerText(), /Wert: 21/);
+
+  // 9) Export / Import
+  const [dl] = await Promise.all([p.waitForEvent('download'), click('header button[title^="Flow als Datei"]').click()]);
+  const file = path.join(require('os').tmpdir(), 'fb-export.json');
+  await dl.saveAs(file);
+  const exported = JSON.parse(require('fs').readFileSync(file, 'utf8'));
+  assert.equal(exported.format, 'flowbuilder'); assert.equal(exported.nodes.length, 6);
+  await p.locator('flowbuilder-panel input[type=file]').setInputFiles(file);
+  await p.waitForTimeout(200);
+  assert.equal(await nodes.count(), 6, 'importierter Flow');
+  assert.match(await click('header .status').innerText(), /Importiert/);
+
+  // 10) Vorlagen
+  await click('header select[title^="Mit einer Vorlage"]').selectOption({ label: 'Temperatur-Splitter' });
+  await p.waitForTimeout(200);
+  assert.equal(await nodes.count(), 5, 'Vorlage: Trigger, Splitter, 3x Benachrichtigung');
+  assert.equal(await p.locator('flowbuilder-panel svg.edges path.hit').count(), 4, 'Vorlage ist verbunden');
+  await p.screenshot({ path: process.env.SHOT || path.join(require('os').tmpdir(), 'fb-ui.png') });
+
+  assert.deepEqual(errs, [], 'keine Konsolenfehler');
+  console.log('UI-TEST OK');
+  await b.close();
+})().catch((e) => { console.error('UI-TEST FEHLER:', e.message); process.exit(1); });
