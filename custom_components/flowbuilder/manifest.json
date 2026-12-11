@@ -4,10 +4,10 @@
   "codeowners": [],
   "config_flow": true,
   "dependencies": ["http", "frontend", "panel_custom", "websocket_api"],
-  "documentation": "https://github.com/example/flowbuilder",
+  "documentation": "https://github.com/TheSema/ha_flowbuilder",
   "integration_type": "service",
   "iot_class": "local_push",
-  "issue_tracker": "https://github.com/example/flowbuilder/issues",
+  "issue_tracker": "https://github.com/TheSema/ha_flowbuilder/issues",
   "requirements": [],
   "version": "0.1.0"
 }

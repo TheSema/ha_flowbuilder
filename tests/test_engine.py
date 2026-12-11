@@ -94,6 +94,9 @@ async def test_state_trigger_split_branches(hass, manager):
             [edge("t", "s"), edge("s", "a", "cold"), edge("s", "b", "hot"), edge("s", "c", "else")],
         )
     )
+    hass.states.async_set("sensor.temp", "20")  # Anfangswert (neue Entität löst nichts aus)
+    await hass.async_block_till_done()
+    assert not on
     hass.states.async_set("sensor.temp", "15")
     await hass.async_block_till_done(wait_background_tasks=True)
     assert len(on) == 1 and on[0].data == {"brightness": 50, "entity_id": ["light.x"]}

@@ -12,7 +12,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.exceptions import HomeAssistantError
 
-from .const import DOMAIN, PANEL_URL, STATIC_URL
+from .const import DOMAIN, PANEL_URL, PLATFORMS, STATIC_URL
 from .engine import FlowManager
 
 _STATIC_KEY = f"{DOMAIN}_static_registered"
@@ -63,11 +63,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         DOMAIN, "run_flow", _run_flow, vol.Schema({vol.Required("flow"): str})
     )
 
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     manager.async_start()
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
+        return False
     manager: FlowManager | None = hass.data.pop(DOMAIN, None)
     if manager:
         manager.async_stop()

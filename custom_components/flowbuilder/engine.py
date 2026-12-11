@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
 from datetime import time as dtime, timedelta
+import json
 import logging
+import time
 from typing import Any
 import uuid
 
-from homeassistant.core import Event, HomeAssistant, callback
+from homeassistant.core import Event, HomeAssistant, State, callback
 from homeassistant.helpers.event import (
     async_call_later,
     async_track_state_change_event,
@@ -19,15 +21,21 @@ from homeassistant.helpers.event import (
     async_track_time_change,
     async_track_time_interval,
 )
+from homeassistant.helpers.start import async_at_started
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.template import Template
 from homeassistant.util import dt as dt_util
 
 from .const import (
+    DEFAULT_ACTION_TIMEOUT,
     EVENT_NODE,
+    MAX_REPEAT,
     MAX_RUN_LOG,
     MAX_STEPS_PER_RUN,
     NODE_TYPES,
+    PENDING_KEY,
+    PERSIST_DELAY_MIN,
+    RUNS_KEY,
     STORAGE_KEY,
     STORAGE_VERSION,
     TRIGGER_TYPES,
@@ -99,6 +107,31 @@ def in_time_window(now_time: dtime, after: dtime, before: dtime) -> bool:
     return now_time >= after or now_time < before
 
 
+def _encode(obj: Any) -> Any:
+    if isinstance(obj, State):
+        return {
+            "entity_id": obj.entity_id,
+            "state": obj.state,
+            "attributes": dict(obj.attributes),
+        }
+    return str(obj)
+
+
+def json_safe(value: Any) -> Any:
+    """Macht Variablen speicherbar (State-Objekte werden zu Dicts)."""
+    return json.loads(json.dumps(value, default=_encode))
+
+
+def trigger_info(variables: dict[str, Any]) -> dict[str, Any]:
+    trig = variables.get("trigger") or {}
+    to_state = trig.get("to_state")
+    return {
+        "platform": trig.get("platform"),
+        "entity_id": trig.get("entity_id"),
+        "to": to_state.get("state") if isinstance(to_state, dict) else getattr(to_state, "state", None),
+    }
+
+
 class _Run:
     """Zustand eines einzelnen Durchlaufs."""
 
@@ -108,6 +141,7 @@ class _Run:
         self.record = record
         self.steps = 0
         self.failed = False
+        self.joined: set[str] = set()
 
 
 # --------------------------------------------------------------------------
@@ -119,30 +153,71 @@ class FlowManager:
     def __init__(self, hass: HomeAssistant) -> None:
         self.hass = hass
         self._store: Store = Store(hass, STORAGE_VERSION, STORAGE_KEY)
+        self._runs_store: Store = Store(hass, 1, RUNS_KEY)
+        self._pending_store: Store = Store(hass, 1, PENDING_KEY)
         self.flows: dict[str, dict] = {}
         self.runs: deque[dict] = deque(maxlen=MAX_RUN_LOG)
+        self.pending: dict[str, dict] = {}
         self._unsubs: dict[str, list[Callable[[], None]]] = {}
         self._tasks: dict[str, set[asyncio.Task]] = {}
+        self._listeners: list[Callable[[str, dict], None]] = []
+        self._cancel_start: Callable[[], None] | None = None
+        self._ha_started = False
 
     # ---- Lebenszyklus ----------------------------------------------------
     async def async_load(self) -> None:
         data = await self._store.async_load() or {}
         self.flows = {f["id"]: f for f in data.get("flows", [])}
+        runs = (await self._runs_store.async_load() or {}).get("runs", [])
+        for run in runs:
+            if run.get("status") == "running":
+                run["status"] = "interrupted"
+        self.runs.extend(runs)
+        self.pending = (await self._pending_store.async_load() or {}).get("pending", {})
 
     async def _async_persist(self) -> None:
         await self._store.async_save({"flows": list(self.flows.values())})
 
     @callback
     def async_start(self) -> None:
+        """Trigger erst scharf schalten, wenn Home Assistant vollständig gestartet ist."""
+        self._cancel_start = async_at_started(self.hass, self._started)
+
+    @callback
+    def _started(self, _hass: HomeAssistant) -> None:
+        self._ha_started = True
+        self._cancel_start = None
         for flow in self.flows.values():
             self._arm(flow)
+        for pid, rec in list(self.pending.items()):
+            if rec["flow_id"] in self.flows:
+                self._spawn(
+                    rec["flow_id"], self._resume(pid, rec), f"flowbuilder resume {pid}"
+                )
+            else:
+                self.pending.pop(pid, None)
+        self._save_pending()
 
     @callback
     def async_stop(self) -> None:
+        if self._cancel_start:
+            self._cancel_start()
+            self._cancel_start = None
         for fid in list(self._unsubs):
             self._disarm(fid)
         for fid in list(self._tasks):
-            self._cancel_tasks(fid)
+            self._cancel_tasks(fid, drop_pending=False)
+
+    # ---- Listener (Schalter-Entitäten) ------------------------------------
+    @callback
+    def add_listener(self, cb: Callable[[str, dict], None]) -> Callable[[], None]:
+        self._listeners.append(cb)
+        return lambda: self._listeners.remove(cb)
+
+    @callback
+    def _notify(self, event: str, flow: dict) -> None:
+        for cb in list(self._listeners):
+            cb(event, flow)
 
     # ---- CRUD ------------------------------------------------------------
     def _sanitize(self, flow: dict) -> dict:
@@ -197,17 +272,20 @@ class FlowManager:
 
     async def async_save_flow(self, flow: dict) -> dict:
         clean = self._sanitize(flow)
+        is_new = clean["id"] not in self.flows
         self.flows[clean["id"]] = clean
         await self._async_persist()
         self._cancel_tasks(clean["id"])
         self._arm(clean)
+        self._notify("added" if is_new else "updated", clean)
         return clean
 
     async def async_delete_flow(self, flow_id: str) -> None:
         self._disarm(flow_id)
         self._cancel_tasks(flow_id)
-        if self.flows.pop(flow_id, None) is not None:
+        if (flow := self.flows.pop(flow_id, None)) is not None:
             await self._async_persist()
+            self._notify("removed", flow)
 
     async def async_set_enabled(self, flow_id: str, enabled: bool) -> dict:
         flow = self.flows[flow_id]
@@ -216,6 +294,7 @@ class FlowManager:
         if not enabled:
             self._cancel_tasks(flow_id)
         self._arm(flow)
+        self._notify("updated", flow)
         return flow
 
     def find_flow(self, ident: str) -> dict | None:
@@ -234,15 +313,21 @@ class FlowManager:
             except Exception:  # noqa: BLE001
                 _LOGGER.exception("Fehler beim Abmelden eines Triggers")
 
-    def _cancel_tasks(self, fid: str) -> None:
+    def _cancel_tasks(self, fid: str, drop_pending: bool = True) -> None:
         for task in list(self._tasks.pop(fid, set())):
             task.cancel()
+        if drop_pending:
+            gone = [p for p, r in self.pending.items() if r["flow_id"] == fid]
+            for pid in gone:
+                self.pending.pop(pid, None)
+            if gone:
+                self._save_pending()
 
     def _arm(self, flow: dict) -> None:
         fid = flow["id"]
         self._disarm(fid)
-        if not flow.get("enabled"):
-            return
+        if not flow.get("enabled") or not self._ha_started:
+            return  # solange HA startet, übernimmt _started() das Scharfschalten
         unsubs: list[Callable[[], None]] = []
         for node in flow["nodes"]:
             if node["type"] not in TRIGGER_TYPES:
@@ -270,23 +355,42 @@ class FlowManager:
             entities = [e for e in cfg.get("entities") or [] if e]
             if not entities:
                 return None
+            attr = str(cfg.get("attribute") or "").strip()
             want_from = str(cfg.get("from") or "").strip()
             want_to = str(cfg.get("to") or "").strip()
+            above = to_float(cfg.get("above")) if cfg.get("above") not in (None, "") else None
+            below = to_float(cfg.get("below")) if cfg.get("below") not in (None, "") else None
             hold = to_float(cfg.get("for_seconds")) or 0
             pending: dict[str, Callable[[], None]] = {}
+
+            def _value(st: State) -> Any:
+                return st.attributes.get(attr) if attr else st.state
+
+            def _in_range(val: Any) -> bool:
+                num = to_float(val)
+                if num is None:
+                    return False
+                return (above is None or num > above) and (below is None or num < below)
 
             @callback
             def _state_changed(event: Event) -> None:
                 entity_id = event.data["entity_id"]
                 old = event.data.get("old_state")
                 new = event.data.get("new_state")
-                if new is None or (old is not None and old.state == new.state):
+                # Neu auftauchende Entitäten (z. B. beim Start) sind keine Änderung.
+                if new is None or old is None:
+                    return
+                old_val, new_val = _value(old), _value(new)
+                if old_val == new_val:
                     return
                 if cancel := pending.pop(entity_id, None):
                     cancel()
-                if want_from and (old is None or old.state != want_from):
+                if above is not None or below is not None:
+                    if not _in_range(new_val) or _in_range(old_val):
+                        return
+                if want_from and str(old_val) != want_from:
                     return
-                if want_to and new.state != want_to:
+                if want_to and str(new_val) != want_to:
                     return
                 variables = {
                     "trigger": {
@@ -355,14 +459,18 @@ class FlowManager:
 
     # ---- Ausführung ------------------------------------------------------
     @callback
-    def _fire(self, fid: str, nid: str, variables: dict[str, Any]) -> asyncio.Task:
-        task = self.hass.async_create_background_task(
-            self._run(fid, nid, variables), f"flowbuilder {fid}/{nid}"
-        )
+    def _spawn(self, fid: str, coro: Coroutine, name: str) -> asyncio.Task:
+        task = self.hass.async_create_background_task(coro, name)
         bucket = self._tasks.setdefault(fid, set())
         bucket.add(task)
         task.add_done_callback(bucket.discard)
         return task
+
+    @callback
+    def _fire(self, fid: str, nid: str, variables: dict[str, Any]) -> asyncio.Task:
+        return self._spawn(
+            fid, self._run(fid, nid, variables), f"flowbuilder {fid}/{nid}"
+        )
 
     @callback
     def async_run_flow(self, flow: dict, node_id: str | None = None) -> int:
@@ -376,7 +484,25 @@ class FlowManager:
             self._fire(flow["id"], nid, {"trigger": {"platform": "manual"}})
         return len(starts)
 
-    async def _run(self, fid: str, start: str, variables: dict[str, Any]) -> None:
+    # ---- Persistenz von Läufen und Pausen --------------------------------
+    @callback
+    def _save_pending(self) -> None:
+        self._pending_store.async_delay_save(lambda: {"pending": self.pending}, 1)
+
+    @callback
+    def _save_runs(self) -> None:
+        self._runs_store.async_delay_save(lambda: {"runs": list(self.runs)}, 10)
+
+    async def _resume(self, pid: str, rec: dict) -> None:
+        """Setzt eine vor einem Neustart unterbrochene Pause fort."""
+        await asyncio.sleep(max(0.0, rec["resume_at"] - time.time()))
+        self.pending.pop(pid, None)
+        self._save_pending()
+        await self._run(rec["flow_id"], rec["node_id"], rec["variables"], announce=False)
+
+    async def _run(
+        self, fid: str, start: str, variables: dict[str, Any], *, announce: bool = True
+    ) -> None:
         flow = self.flows.get(fid)
         if flow is None:
             return
@@ -386,11 +512,13 @@ class FlowManager:
             "flow_name": flow["name"],
             "started": dt_util.utcnow().isoformat(),
             "status": "running",
+            "trigger": trigger_info(variables),
             "steps": [],
         }
         self.runs.appendleft(record)
         run = _Run(flow, record)
-        self._emit(fid, start, "done", ports=["out"])
+        if announce:
+            self._emit(fid, start, "done", ports=["out"])
         try:
             await self._follow(run, start, ["out"], variables)
             record["status"] = "error" if run.failed else "ok"
@@ -402,6 +530,7 @@ class FlowManager:
             record["status"] = "error"
             record["error"] = str(err)
         finally:
+            self._save_runs()
             self._emit(fid, "", "finished", run=record["id"], run_status=record["status"])
 
     async def _follow(
@@ -431,17 +560,19 @@ class FlowManager:
             return
         self._emit(fid, nid, "start")
         try:
-            ports = await self._execute_node(node, variables)
+            ports = await self._execute_node(run, node, variables)
         except asyncio.CancelledError:
             raise
         except Exception as err:  # noqa: BLE001
-            _LOGGER.warning("Knoten %s (%s) fehlgeschlagen: %s", nid, node["type"], err)
-            self._emit(fid, nid, "error", message=str(err))
-            self._step(run, node, "error", str(err))
+            message = str(err) or type(err).__name__
+            _LOGGER.warning("Knoten %s (%s) fehlgeschlagen: %s", nid, node["type"], message)
+            self._emit(fid, nid, "error", message=message)
+            self._step(run, node, "error", message)
             run.failed = True
             return
-        self._emit(fid, nid, "done", ports=ports)
-        self._step(run, node, "ok", ", ".join(ports))
+        info = variables.pop("__info", "")
+        self._emit(fid, nid, "done", ports=ports, info=info)
+        self._step(run, node, "ok", info or ", ".join(ports))
         await self._follow(run, nid, ports, variables)
 
     def _step(self, run: _Run, node: dict, status: str, msg: str) -> None:
@@ -481,13 +612,51 @@ class FlowManager:
             return state.attributes.get(cfg.get("attribute"))
         return state.state
 
-    async def _execute_node(self, node: dict, variables: dict[str, Any]) -> list[str]:
+    async def _call_service(self, domain: str, name: str, data: dict, cfg: dict) -> None:
+        timeout = to_float(cfg.get("timeout_seconds")) or DEFAULT_ACTION_TIMEOUT
+        try:
+            async with asyncio.timeout(timeout):
+                await self.hass.services.async_call(domain, name, data, blocking=True)
+        except TimeoutError as err:
+            raise TimeoutError(f"Zeitlimit von {timeout:g}s überschritten") from err
+
+    def _repeat_items(self, cfg: dict, variables: dict[str, Any]) -> list[Any]:
+        if cfg.get("mode", "count") == "count":
+            count = to_float(self._render(cfg.get("count", 1), variables)) or 0
+            return list(range(int(count)))
+        items = cfg.get("items")
+        if isinstance(items, str):
+            items = self._render(items, variables)
+        if isinstance(items, str):
+            items = [i.strip() for i in items.split(",") if i.strip()]
+        return list(items or [])
+
+    async def _execute_node(
+        self, run: _Run, node: dict, variables: dict[str, Any]
+    ) -> list[str]:
         """Führt einen Knoten aus und liefert die Ausgangs-Ports, denen gefolgt wird."""
         ntype = node["type"]
         cfg = node.get("config") or {}
 
         if ntype in TRIGGER_TYPES:
             return ["out"]
+
+        if ntype == "join":
+            # Nur der erste ankommende Pfad läuft weiter.
+            if node["id"] in run.joined:
+                return []
+            run.joined.add(node["id"])
+            return ["out"]
+
+        if ntype == "repeat":
+            items = self._repeat_items(cfg, variables)[:MAX_REPEAT]
+            for index, item in enumerate(items):
+                loop_vars = dict(variables)
+                loop_vars["repeat_index"] = index
+                loop_vars["item"] = item
+                await self._follow(run, node["id"], ["each"], loop_vars)
+            variables["__info"] = f"{len(items)}× durchlaufen"
+            return ["done"]
 
         if ntype == "split":
             actual = self._split_source(cfg, variables)
@@ -499,6 +668,7 @@ class FlowManager:
                     matched.append(case["id"])
                     if cfg.get("mode", "first") == "first":
                         break
+            variables["__info"] = f"Wert: {actual}"
             return matched or ["else"]
 
         if ntype == "cond_time":
@@ -513,7 +683,23 @@ class FlowManager:
 
         if ntype == "delay":
             amount = to_float(self._render(cfg.get("amount", 0), variables)) or 0
-            await asyncio.sleep(amount * UNIT_SECONDS.get(cfg.get("unit", "seconds"), 1))
+            seconds = amount * UNIT_SECONDS.get(cfg.get("unit", "seconds"), 1)
+            if seconds < PERSIST_DELAY_MIN:
+                await asyncio.sleep(seconds)
+                return ["out"]
+            # Längere Pausen überstehen einen Neustart von Home Assistant.
+            pid = uuid.uuid4().hex[:10]
+            safe_vars = {k: v for k, v in json_safe(variables).items() if not k.startswith("__")}
+            self.pending[pid] = {
+                "flow_id": run.flow["id"],
+                "node_id": node["id"],
+                "resume_at": time.time() + seconds,
+                "variables": safe_vars,
+            }
+            self._save_pending()
+            await asyncio.sleep(seconds)
+            self.pending.pop(pid, None)
+            self._save_pending()
             return ["out"]
 
         if ntype == "wait_state":
@@ -532,9 +718,10 @@ class FlowManager:
             if not domain or not name:
                 raise ValueError("Dienst fehlt (Format: domain.dienst)")
             data = self._render(dict(cfg.get("data") or {}), variables)
-            if entities := cfg.get("entities"):
-                data["entity_id"] = self._render(list(entities), variables)
-            await self.hass.services.async_call(domain, name, data, blocking=True)
+            for key, field in (("entities", "entity_id"), ("areas", "area_id"), ("labels", "label_id")):
+                if values := cfg.get(key):
+                    data[field] = self._render(list(values), variables)
+            await self._call_service(domain, name, data, cfg)
             return ["out"]
 
         if ntype == "action_notify":
@@ -545,7 +732,7 @@ class FlowManager:
             data = {"message": self._render(str(cfg.get("message") or ""), variables)}
             if cfg.get("title"):
                 data["title"] = self._render(str(cfg["title"]), variables)
-            await self.hass.services.async_call(domain, name, data, blocking=True)
+            await self._call_service(domain, name, data, cfg)
             return ["out"]
 
         raise ValueError(f"Unbekannter Knotentyp {ntype}")

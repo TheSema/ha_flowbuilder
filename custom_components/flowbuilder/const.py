@@ -10,6 +10,12 @@ STATIC_URL = "/flowbuilder_static"
 
 MAX_STEPS_PER_RUN = 500
 MAX_RUN_LOG = 50
+DEFAULT_ACTION_TIMEOUT = 60  # Sekunden
+PERSIST_DELAY_MIN = 30  # Pausen ab dieser Dauer überstehen einen Neustart
+MAX_REPEAT = 100
+PLATFORMS = ["switch"]
+RUNS_KEY = "flowbuilder.runs"
+PENDING_KEY = "flowbuilder.pending"
 
 TRIGGER_TYPES = {
     "trigger_state",
@@ -20,6 +26,8 @@ TRIGGER_TYPES = {
 }
 NODE_TYPES = TRIGGER_TYPES | {
     "split",
+    "join",
+    "repeat",
     "cond_time",
     "delay",
     "wait_state",
