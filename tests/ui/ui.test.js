@@ -176,6 +176,32 @@ const assert = require('assert');
   await p.locator('flowbuilder-panel .inspector .field', { hasText: 'Attribut (optional)' }).locator('input').fill('battery');
   assert.equal(await toSel.count() === 0 || !(await toSel.isVisible().catch(() => false)), true, 'mit Attribut: Textfeld statt Zustandsliste');
 
+  // 12) Schleife bis …
+  await drop('Schleife bis', 800, 500);
+  const loop = nodes.last();
+  assert.deepEqual(await loop.locator('[data-port]').evaluateAll((e) => e.map((x) => x.dataset.port)), ['each', 'done']);
+  await loop.locator('.nh').click();
+  const loopIdx = (await p.evaluate(() => document.querySelector('flowbuilder-panel').flow.nodes.length)) - 1;
+  const lcfg = await cfgOf(loopIdx);
+  assert.equal(lcfg.until_retrigger, true, 'Standard: bis der Auslöser erneut auslöst');
+  assert.equal(lcfg.interrupt, true);
+  assert.equal(lcfg.done_on_retrigger, false);
+  assert.match(await loop.locator('.nb').innerText(), /Auslöser erneut/);
+  assert.match(await loop.locator('.badge').getAttribute('title'), /Jeder Durchlauf/, 'Hinweis: Pfad nicht verbunden');
+  // Abbruchbedingung per Gerätezustand (Zustands-Dropdown) – und Standard-Haken lässt sich abwählen
+  await click('.inspector label.switch', { hasText: 'Auslöser dieses Flows' }).locator('input').uncheck();
+  assert.equal((await cfgOf(loopIdx)).until_retrigger, false);
+  assert.match(await loop.locator('.badge').getAttribute('title'), /endlos/, 'Hinweis: keine Abbruchbedingung');
+  await pickEntity('light.wz', /light\.wz\s*$/);
+  const untilSel = p.locator('flowbuilder-panel .inspector .field', { hasText: 'diesen Zustand' }).locator('select');
+  await untilSel.selectOption('off');
+  const l2 = await cfgOf(loopIdx);
+  assert.equal(l2.until_entity, 'light.wz'); assert.equal(l2.until_state, 'off');
+  assert.match(await loop.locator('.nb').innerText(), /light\.wz = off/);
+  assert.ok(!/endlos/.test((await loop.locator('.badge').getAttribute('title')) || ''), 'Hinweis „endlos“ verschwindet');
+  await p.locator('flowbuilder-panel .inspector .field', { hasText: 'nach … Sekunden' }).locator('input').fill('60');
+  assert.equal((await cfgOf(loopIdx)).timeout_seconds, 60);
+
   await p.screenshot({ path: process.env.SHOT || path.join(require('os').tmpdir(), 'fb-ui.png') });
 
   assert.deepEqual(errs, [], 'keine Konsolenfehler');

@@ -44,6 +44,7 @@ Zeitsteuerung, Schleifen und allen Geräten deiner Home-Assistant-Installation.
 | | Auf Zustand warten | mit Zeitlimit und eigenem „Zeit um“-Pfad |
 | | Zusammenführen | Pfade vereinen, läuft nur einmal weiter |
 | | Wiederholen | feste Anzahl oder „für jeden Eintrag“ (`{{ item }}`, `{{ repeat_index }}`) |
+| | **Schleife bis …** | wiederholt „Jeder Durchlauf“, bis der **Auslöser erneut auslöst**, ein Gerät einen Zustand erreicht, eine Vorlage wahr wird, ein Zeitlimit oder eine Höchstzahl erreicht ist; danach läuft „Danach“ |
 | | Variable setzen | Wert für nachfolgende Schritte merken |
 | Aktionen | Einschalten / Ausschalten / Umschalten / Gerät steuern | beliebiger HA-Dienst auf Geräte, **Bereiche** oder **Labels**; Zeitlimit einstellbar |
 | | Benachrichtigung | `notify.*` oder Hinweis in HA |
@@ -54,6 +55,7 @@ Texte und Dienstdaten unterstützen **Templates**, z. B. `Temperatur: {{ trigger
 * Flows liegen in `.storage/flowbuilder.flows`, die Lauf-Historie in `.storage/flowbuilder.runs`.
 * Auslöser werden erst scharf, wenn Home Assistant vollständig gestartet ist. Neu auftauchende Entitäten lösen **nicht** aus.
 * Speichern bricht gerade laufende Durchläufe dieses Flows ab und aktiviert die neuen Trigger.
+* „Schleife bis …“: Der erste Durchlauf startet sofort, danach wird die eingestellte Pause abgewartet. Löst der Auslöser erneut aus, endet die Schleife des alten Laufs (der neue Lauf startet sie neu); „Danach“ wird dann nur auf Wunsch ausgeführt. Ein Durchlauf, der selbst den Auslöser auslöst, beendet die Schleife sofort.
 * „Auf Zustand warten“ überlebt keinen Neustart. Endlosschleifen werden nach 500 Schritten gestoppt.
 
 ## Tests

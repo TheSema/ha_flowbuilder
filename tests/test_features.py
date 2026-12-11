@@ -203,3 +203,129 @@ async def test_runs_record_info(hass, manager):
     run = manager.runs[0]
     assert run["trigger"]["platform"] == "manual"
     assert run["steps"][0]["msg"] == "Wert: 21"
+
+
+# ---- Schleife bis … -------------------------------------------------------
+def loop_flow(**cfg):
+    cfg = {"interval_seconds": 5, **cfg}
+    return flow(
+        [node("t", "trigger_manual"), node("l", "loop_until", **cfg),
+         notify("tick", "tick {{ repeat_index }}"), notify("fin", "fertig")],
+        [edge("t", "l"), edge("l", "tick", "each"), edge("l", "fin", "done")],
+        enabled=False,
+    )
+
+
+async def advance(hass, freezer, seconds):
+    freezer.tick(timedelta(seconds=seconds))
+    async_fire_time_changed(hass)
+    await settle(hass)
+
+
+async def test_loop_until_state(hass, manager, freezer):
+    calls = async_mock_service(hass, "notify", "test")
+    hass.states.async_set("binary_sensor.door", "on")
+    await manager.async_save_flow(loop_flow(until_retrigger=False, until_entity="binary_sensor.door", until_state="off"))
+    manager.async_run_flow(next(iter(manager.flows.values())))
+    await settle(hass)
+    assert msgs(calls) == ["tick 0"]
+    await advance(hass, freezer, 5.1)
+    assert msgs(calls) == ["tick 0", "tick 1"]
+    hass.states.async_set("binary_sensor.door", "off")
+    await settle(hass)
+    assert msgs(calls)[-1] == "fertig"
+    await advance(hass, freezer, 20)
+    assert msgs(calls).count("fertig") == 1 and len([m for m in msgs(calls) if m.startswith("tick")]) == 2
+    run = manager.runs[0]
+    assert run["status"] == "ok" and any("Zustand erreicht" in s["msg"] for s in run["steps"])
+
+
+async def test_loop_state_already_reached_skips_loop(hass, manager):
+    calls = async_mock_service(hass, "notify", "test")
+    hass.states.async_set("binary_sensor.door", "off")
+    await manager.async_save_flow(loop_flow(until_retrigger=False, until_entity="binary_sensor.door", until_state="off"))
+    manager.async_run_flow(next(iter(manager.flows.values())))
+    await settle(hass)
+    assert msgs(calls) == ["fertig"]
+
+
+async def test_loop_until_retrigger(hass, manager, freezer):
+    calls = async_mock_service(hass, "notify", "test")
+    await manager.async_save_flow(loop_flow())
+    f = next(iter(manager.flows.values()))
+    manager.async_run_flow(f)
+    await settle(hass)
+    assert msgs(calls) == ["tick 0"]
+    manager.async_run_flow(f)  # Auslöser erneut -> alte Schleife endet, neue startet
+    await settle(hass)
+    assert msgs(calls) == ["tick 0", "tick 0"]  # kein "fertig" der alten Schleife
+    await advance(hass, freezer, 5.1)
+    assert msgs(calls) == ["tick 0", "tick 0", "tick 1"]  # nur noch eine Schleife läuft
+    assert any(r["status"] == "ok" for r in manager.runs)
+
+
+async def test_loop_retrigger_runs_done_when_enabled(hass, manager):
+    calls = async_mock_service(hass, "notify", "test")
+    await manager.async_save_flow(loop_flow(done_on_retrigger=True))
+    f = next(iter(manager.flows.values()))
+    manager.async_run_flow(f)
+    await settle(hass)
+    manager.async_run_flow(f)
+    await settle(hass)
+    assert "fertig" in msgs(calls)
+
+
+async def test_loop_retrigger_interrupts_long_body(hass, manager):
+    calls = async_mock_service(hass, "notify", "test")
+    await manager.async_save_flow(
+        flow([node("t", "trigger_manual"), node("l", "loop_until", interval_seconds=5),
+              node("d", "delay", amount=10, unit="minutes"), notify("after", "nach Pause")],
+             [edge("t", "l"), edge("l", "d", "each"), edge("d", "after")], enabled=False)
+    )
+    f = next(iter(manager.flows.values()))
+    manager.async_run_flow(f)
+    await settle(hass)
+    assert len(manager.pending) == 1
+    manager.async_run_flow(f)  # bricht die laufende Pause ab
+    await settle(hass)
+    assert len(manager.pending) == 1  # nur die der neuen Schleife; die alte wurde entfernt
+    assert not calls
+
+
+async def test_loop_template_max_and_timeout(hass, manager, freezer):
+    calls = async_mock_service(hass, "notify", "test")
+    hass.states.async_set("input_boolean.stop", "off")
+    await manager.async_save_flow(loop_flow(until_retrigger=False, until_template="is_state('input_boolean.stop','on')", name="x"))
+    manager.async_run_flow(next(iter(manager.flows.values())))
+    await settle(hass)
+    hass.states.async_set("input_boolean.stop", "on")
+    await advance(hass, freezer, 5.1)
+    assert msgs(calls) == ["tick 0", "fertig"]
+
+    calls.clear()
+    await manager.async_save_flow({**loop_flow(until_retrigger=False, interval_seconds=1, max_iterations=3), "name": "Max"})
+    manager.async_run_flow(manager.find_flow("Max"))
+    for _ in range(5):
+        await advance(hass, freezer, 1.1)
+    assert msgs(calls) == ["tick 0", "tick 1", "tick 2", "fertig"]
+
+    calls.clear()
+    await manager.async_save_flow({**loop_flow(until_retrigger=False, interval_seconds=10, timeout_seconds=25), "name": "Zeit"})
+    manager.async_run_flow(manager.find_flow("Zeit"))
+    for _ in range(5):
+        await advance(hass, freezer, 10)
+    assert msgs(calls)[-1] == "fertig" and msgs(calls).count("fertig") == 1
+    assert manager.runs[0]["steps"][-1]["status"] == "ok"
+
+
+async def test_loop_iterations_do_not_hit_step_limit(hass, manager, freezer):
+    calls = async_mock_service(hass, "notify", "test")
+    await manager.async_save_flow({**loop_flow(until_retrigger=False, interval_seconds=1, max_iterations=600), "name": "Viele"})
+    manager.async_run_flow(manager.find_flow("Viele"))
+    await settle(hass)
+    for _ in range(520):
+        freezer.tick(timedelta(seconds=1.1))
+        async_fire_time_changed(hass)
+        await settle(hass)
+    assert len(calls) >= 510
+    assert manager.runs[0]["status"] == "running"

@@ -150,6 +150,34 @@ const NODE_TYPES = {
     ],
   },
 
+  loop_until: {
+    cat: 'logic', label: 'Schleife bis …', icon: 'mdi:sync', color: '#8b5cf6',
+    desc: 'Wiederholt „Jeder Durchlauf“ immer wieder, bis etwas passiert – z. B. der Auslöser erneut auslöst',
+    defaults: () => ({
+      interval_seconds: 10, until_retrigger: true, until_entity: '', until_state: '', until_template: '',
+      timeout_seconds: 0, max_iterations: 0, interrupt: true, done_on_retrigger: false,
+    }),
+    ports: () => [{ id: 'each', label: 'Jeder Durchlauf' }, { id: 'done', label: 'Danach' }],
+    summary: (c) => {
+      const until = [c.until_retrigger ? 'Auslöser erneut' : '', c.until_entity ? `${c.until_entity} = ${c.until_state || '…'}` : '',
+        c.until_template ? 'Bedingung' : '', c.timeout_seconds > 0 ? `${c.timeout_seconds}s` : '', c.max_iterations > 0 ? `${c.max_iterations}×` : ''].filter(Boolean);
+      return `alle ${c.interval_seconds}s${until.length ? ' bis ' + until.join(' / ') : ' – ohne Ende!'}`;
+    },
+    form: (u, c) => [
+      u.number('Pause zwischen den Durchläufen (Sek.)', c, 'interval_seconds', { min: 1, hint: 'Der erste Durchlauf startet sofort.' }),
+      u.section('Beenden, sobald …'),
+      u.checkbox('der Auslöser dieses Flows erneut auslöst', c, 'until_retrigger', { hint: 'Ein neuer Lauf übernimmt; die Schleife des alten Laufs endet.' }),
+      u.entity('ein Gerät einen Zustand erreicht', c, 'until_entity'),
+      u.stateSelect('… diesen Zustand', c, 'until_state', () => [c.until_entity], {}),
+      u.textarea('eine Bedingung wahr wird (Vorlage)', c, 'until_template', { hint: "z. B. is_state('binary_sensor.tuer', 'off') – wird vor jedem Durchlauf geprüft" }),
+      u.number('nach … Sekunden insgesamt (0 = nie)', c, 'timeout_seconds'),
+      u.number('nach … Durchläufen (0 = nie)', c, 'max_iterations'),
+      u.section('Verhalten beim Beenden'),
+      u.checkbox('laufenden Durchlauf sofort abbrechen', c, 'interrupt', { hint: 'Sonst wird der aktuelle Durchlauf noch zu Ende geführt.' }),
+      u.checkbox('Pfad „Danach“ auch bei erneutem Auslöser ausführen', c, 'done_on_retrigger', { hint: 'Aus: Bei einem Neustart des Flows läuft „Danach“ nicht (sonst könnte es mit dem neuen Lauf kollidieren).' }),
+    ],
+  },
+
   action_service: {
     cat: 'action', label: 'Gerät steuern', icon: 'mdi:lightbulb-on-outline', color: '#10b981',
     desc: 'Ruft einen beliebigen Home-Assistant-Dienst auf',
@@ -316,6 +344,9 @@ svg.edges path.tmp{stroke:var(--fb-accent);stroke-dasharray:6 4}
 .ok-t{color:#10b981}.err-t{color:#e53935}
 .warn{background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:4px 12px;font-size:12px}
 .picker{position:relative}
+.sec{font-weight:500;font-size:13px;margin:16px 0 8px;padding-top:10px;border-top:1px solid var(--fb-line)}
+.field>label:empty{display:none}
+.field>label.switch{display:flex;font-size:13px;color:var(--fb-text);margin-bottom:0}
 .sc{flex:1;min-width:0}.sc select,.sc input{width:100%;margin-bottom:4px}
 .case .row{align-items:flex-start}.case .row>select{flex:0 0 44%;width:auto;min-width:0}.case .row>input{flex:1;min-width:0;width:auto}.case .row>.sc select,.case .row>.sc input{margin-bottom:0}
 .dd{position:absolute;left:0;right:0;top:100%;z-index:30;max-height:280px;overflow:auto;background:var(--fb-card);border:1px solid var(--fb-line);border-radius:8px;box-shadow:0 4px 14px rgba(0,0,0,.25);margin-top:2px}
@@ -857,6 +888,13 @@ class FlowBuilderPanel extends HTMLElement {
     }
     if (t === 'action_notify' && !c.message) out.push('Nachricht ist leer');
     if (t === 'repeat' && c.mode === 'items' && !c.items) out.push('Liste ist leer');
+    if (t === 'loop_until') {
+      const hasStop = c.until_retrigger || (c.until_entity && c.until_state) || c.until_template || c.timeout_seconds > 0 || c.max_iterations > 0;
+      if (!hasStop) out.push('Keine Abbruchbedingung – die Schleife läuft endlos');
+      if (c.until_entity && !c.until_state) out.push('Zustand für das Gerät fehlt');
+      if (c.until_entity && !known(c.until_entity)) out.push(`Gerät „${c.until_entity}“ existiert nicht`);
+      if (!outs('each')) out.push('Pfad „Jeder Durchlauf“ ist nicht verbunden');
+    }
     return out;
   }
   _updateIssues() {
@@ -1028,6 +1066,9 @@ class FlowBuilderPanel extends HTMLElement {
     };
     const ui = {
       refresh: refreshAll,
+      section: (text) => h('div', { class: 'sec' }, text),
+      checkbox: (label, c, key, o = {}) => field('', h('label', { class: 'switch' },
+        h('input', { type: 'checkbox', style: 'width:auto', ...(c[key] ? { checked: true } : {}), onChange: (e) => { c[key] = e.target.checked; self._touch(node); } }), label), o.hint),
       stateCtl,
       stateSelect: (label, c, key, ents, o = {}) => field(label, stateCtl(c, key, ents, o), o.hint),
       text: (label, c, key, o = {}) => field(label, h('input', { type: 'text', value: c[key] ?? '', placeholder: o.placeholder || '', onInput: (e) => { c[key] = e.target.value; self._touch(node); if (o.onChange) o.onChange(); } }), o.hint),

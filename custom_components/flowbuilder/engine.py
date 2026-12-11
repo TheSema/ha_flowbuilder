@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
+import contextlib
 from collections.abc import Callable, Coroutine
 from datetime import time as dtime, timedelta
 import json
@@ -142,6 +143,7 @@ class _Run:
         self.steps = 0
         self.failed = False
         self.joined: set[str] = set()
+        self.interrupting = False  # True, solange eine Schleife ihren Durchlauf abbricht
 
 
 # --------------------------------------------------------------------------
@@ -162,6 +164,7 @@ class FlowManager:
         self._tasks: dict[str, set[asyncio.Task]] = {}
         self._listeners: list[Callable[[str, dict], None]] = []
         self._cancel_start: Callable[[], None] | None = None
+        self._loops: dict[str, set[Callable[[str], None]]] = {}
         self._ha_started = False
 
     # ---- Lebenszyklus ----------------------------------------------------
@@ -468,6 +471,9 @@ class FlowManager:
 
     @callback
     def _fire(self, fid: str, nid: str, variables: dict[str, Any]) -> asyncio.Task:
+        # Löst ein Auslöser erneut aus, beenden laufende „Schleife bis …“-Bausteine dieses Flows.
+        for stop in list(self._loops.get(fid, ())):
+            stop("retrigger")
         return self._spawn(
             fid, self._run(fid, nid, variables), f"flowbuilder {fid}/{nid}"
         )
@@ -658,6 +664,12 @@ class FlowManager:
             variables["__info"] = f"{len(items)}× durchlaufen"
             return ["done"]
 
+        if ntype == "loop_until":
+            reason = await self._loop_until(run, node, variables)
+            if reason == "retrigger" and not cfg.get("done_on_retrigger"):
+                return []  # der neue Lauf übernimmt; „Danach“ würde mit ihm kollidieren
+            return ["done"]
+
         if ntype == "split":
             actual = self._split_source(cfg, variables)
             matched: list[str] = []
@@ -697,7 +709,13 @@ class FlowManager:
                 "variables": safe_vars,
             }
             self._save_pending()
-            await asyncio.sleep(seconds)
+            try:
+                await asyncio.sleep(seconds)
+            except asyncio.CancelledError:
+                if run.interrupting:  # gezielter Abbruch (Schleife) – nicht nach Neustart fortsetzen
+                    self.pending.pop(pid, None)
+                    self._save_pending()
+                raise
             self.pending.pop(pid, None)
             self._save_pending()
             return ["out"]
@@ -736,6 +754,114 @@ class FlowManager:
             return ["out"]
 
         raise ValueError(f"Unbekannter Knotentyp {ntype}")
+
+    @staticmethod
+    def _truthy(value: Any) -> bool:
+        if isinstance(value, str):
+            return value.strip().lower() in ("true", "1", "on", "yes", "ja")
+        return bool(value)
+
+    async def _run_interruptible(
+        self, run: _Run, coro: Coroutine, stop: asyncio.Event, interrupt: bool
+    ) -> None:
+        """Führt einen Schleifendurchlauf aus; bricht ihn bei stop ab (wenn interrupt)."""
+        body = asyncio.ensure_future(coro)
+        if not interrupt:
+            await body
+            return
+        waiter = asyncio.ensure_future(stop.wait())
+        try:
+            await asyncio.wait({body, waiter}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            waiter.cancel()
+            if not body.done():
+                run.interrupting = True
+                body.cancel()
+                try:
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await body
+                finally:
+                    run.interrupting = False
+        if body.done() and not body.cancelled():
+            body.result()
+
+    async def _loop_until(self, run: _Run, node: dict, variables: dict[str, Any]) -> str:
+        """Wiederholt den Pfad „each“, bis eine Abbruchbedingung eintritt. Gibt den Grund zurück."""
+        cfg = node.get("config") or {}
+        fid, nid = run.flow["id"], node["id"]
+        interval = max(0.5, to_float(cfg.get("interval_seconds")) or 10.0)
+        max_iter = int(to_float(cfg.get("max_iterations")) or 0)
+        timeout = to_float(cfg.get("timeout_seconds")) or 0
+        stop = asyncio.Event()
+        reason = ""
+
+        def request_stop(why: str) -> None:
+            nonlocal reason
+            if not stop.is_set():
+                reason = why
+                stop.set()
+
+        cleanups: list[Callable[[], Any]] = []
+        if cfg.get("until_retrigger", True):
+            self._loops.setdefault(fid, set()).add(request_stop)
+            cleanups.append(lambda: self._loops.get(fid, set()).discard(request_stop))
+
+        entity = str(cfg.get("until_entity") or "")
+        want = str(cfg.get("until_state") or "")
+        if entity and want:
+            current = self.hass.states.get(entity)
+            if current is not None and current.state == want:
+                request_stop("state")
+            else:
+
+                @callback
+                def _changed(event: Event) -> None:
+                    new = event.data.get("new_state")
+                    if new is not None and new.state == want:
+                        request_stop("state")
+
+                cleanups.append(async_track_state_change_event(self.hass, [entity], _changed))
+
+        if timeout > 0:
+            cleanups.append(self.hass.loop.call_later(timeout, request_stop, "timeout").cancel)
+
+        template = str(cfg.get("until_template") or "").strip()
+        if template and "{{" not in template and "{%" not in template:
+            template = "{{ " + template + " }}"
+
+        iteration = 0
+        try:
+            while True:
+                if template and not stop.is_set() and self._truthy(self._render(template, variables)):
+                    request_stop("template")
+                if stop.is_set():
+                    break
+                if max_iter and iteration >= max_iter:
+                    request_stop("max")
+                    break
+                loop_vars = dict(variables)
+                loop_vars["repeat_index"] = iteration
+                base = run.steps
+                await self._run_interruptible(
+                    run, self._follow(run, nid, ["each"], loop_vars), stop,
+                    bool(cfg.get("interrupt", True)),
+                )
+                run.steps = base  # Durchläufe zählen nicht gegen den Schleifenschutz
+                iteration += 1
+                if stop.is_set():
+                    break
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(stop.wait(), interval)
+        finally:
+            for cleanup in cleanups:
+                cleanup()
+        names = {
+            "retrigger": "Auslöser erneut ausgelöst", "state": "Zustand erreicht",
+            "template": "Bedingung erfüllt", "timeout": "Zeitlimit", "max": "max. Durchläufe",
+        }
+        variables["loop_stop_reason"] = reason
+        variables["__info"] = f"{iteration}× durchlaufen · Ende: {names.get(reason, reason)}"
+        return reason
 
     async def _wait_state(self, cfg: dict) -> list[str]:
         entity = str(cfg.get("entity_id") or "")

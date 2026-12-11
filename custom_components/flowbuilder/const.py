@@ -28,6 +28,7 @@ NODE_TYPES = TRIGGER_TYPES | {
     "split",
     "join",
     "repeat",
+    "loop_until",
     "cond_time",
     "delay",
     "wait_state",
