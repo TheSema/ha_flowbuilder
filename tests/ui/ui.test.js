@@ -37,8 +37,21 @@ const assert = require('assert');
   assert.match(await badge(0).getAttribute('title'), /Kein Gerät gewählt/);
   assert.match(await click('header .status').innerText(), /Hinweis/);
   await nodes.nth(0).locator('.nh').click();
-  const ent = click('.inspector input[list]').first();
-  await ent.fill('sensor.temp'); await ent.press('Enter');
+  // Gerät suchen -> Entitäten des Geräts ankreuzen
+  const search = click('.inspector .picker input[type=text]').first();
+  await search.fill('Wetter');
+  const items = click('.inspector .picker .dd .it', { hasText: '3 Entitäten' });
+  assert.equal(await items.count(), 1, 'ein Gerät gefunden');
+  assert.match(await items.first().innerText(), /Wetterstation[\s\S]*Küche[\s\S]*3 Entitäten/);
+  assert.match(await click('.inspector .picker .dd').innerText(), /einzelne entitäten/i, 'Entitäten direkt auffindbar');
+  await items.first().click();
+  const rows = click('.inspector .ents label.row');
+  assert.equal(await rows.count(), 3, 'drei Entitäten des Geräts');
+  assert.match(await rows.nth(2).innerText(), /Diagnose/, 'Diagnose-Entität steht zuletzt');
+  assert.match(await rows.first().innerText(), /^(Luftfeuchtigkeit|Temperatur)/, 'Gerätename wird gekürzt');
+  await rows.filter({ hasText: 'Temperatur' }).locator('input').check();
+  assert.equal(await click('.inspector .chip', { hasText: 'Wetterstation Temperatur' }).count(), 1, 'Chip mit Entität');
+  assert.ok(!/Kein Gerät gewählt/.test(await click('.inspector .issues').innerText()), 'Hinweisbox im Inspector aktualisiert sich live');
   assert.ok(!(await badge(0).isVisible()), 'Hinweis verschwindet nach Auswahl');
 
   // 3) neue Felder (Attribut, Schwelle) im Auslöser
@@ -50,6 +63,14 @@ const assert = require('assert');
   const area = p.locator('flowbuilder-panel .inspector .field', { hasText: 'Bereiche' }).locator('input');
   await area.fill('Küche'); await area.press('Enter');
   assert.ok(await p.locator('flowbuilder-panel .inspector .chip', { hasText: 'Küche' }).count(), 'Bereich als Chip');
+
+  const asearch = click('.inspector .picker').first().locator('input[type=text]');
+  await asearch.fill('wz_night');
+  await click('.inspector .dd .it', { hasText: 'light.wz_night' }).click();
+  await asearch.fill('Ohne Gerät');
+  await click('.inspector .dd .it', { hasText: 'Ohne Gerät' }).click();
+  assert.equal(await click('.inspector .ents label.row').count(), 1, 'Helfer ohne Gerät');
+  await click('.inspector .ents label.row input').check();
 
   // 5) Duplizieren, Kopieren/Einfügen, Rückgängig/Wiederholen
   await click('.inspector button', { hasText: 'Duplizieren' }).click();
@@ -79,6 +100,8 @@ const assert = require('assert');
   assert.equal(flow.nodes[0].config.below, '20');
   assert.equal(flow.nodes[0].config.attribute, 'battery');
   assert.deepEqual(flow.nodes[2].config.areas, ['kueche']);
+  assert.deepEqual(flow.nodes[0].config.entities, ['sensor.temp']);
+  assert.deepEqual(flow.nodes[2].config.entities, ['light.wz_night', 'input_boolean.gast']);
   assert.ok(flow.enabled);
 
   // 8) Live-Info am Baustein und Lauf-Protokoll

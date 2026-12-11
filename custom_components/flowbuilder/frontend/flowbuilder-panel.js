@@ -283,6 +283,17 @@ svg.edges path.tmp{stroke:var(--fb-accent);stroke-dasharray:6 4}
 .log div{padding:3px 10px;border-top:1px solid var(--fb-line)}
 .ok-t{color:#10b981}.err-t{color:#e53935}
 .warn{background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:4px 12px;font-size:12px}
+.picker{position:relative}
+.dd{position:absolute;left:0;right:0;top:100%;z-index:30;max-height:280px;overflow:auto;background:var(--fb-card);border:1px solid var(--fb-line);border-radius:8px;box-shadow:0 4px 14px rgba(0,0,0,.25);margin-top:2px}
+.dd h4{margin:0;padding:4px 10px;font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--fb-sub);background:var(--fb-bg)}
+.dd .it{padding:6px 10px;cursor:pointer;font-size:13px}.dd .it:hover{background:var(--fb-bg)}
+.dd small,.ents small{display:block;color:var(--fb-sub);font-size:11.5px;word-break:break-all}
+.dd .none{padding:8px 10px;color:var(--fb-sub);font-size:13px}
+.ents{border:1px solid var(--fb-line);border-radius:8px;margin-top:6px;max-height:260px;overflow:auto}
+.ents .eh{display:flex;gap:6px;align-items:center;padding:6px 8px;background:var(--fb-bg);font-size:12.5px;font-weight:500;position:sticky;top:0}
+.ents .eh .btn{padding:2px 8px;font-size:12px}
+.ents label.row{display:flex;gap:8px;align-items:flex-start;padding:6px 8px;font-size:13px;border-top:1px solid var(--fb-line);cursor:pointer}
+.ents label.row:hover{background:var(--fb-bg)}.ents label.row input{width:auto;margin-top:3px}
 .badge{margin-left:auto;display:none;background:#fff;color:#b45309;border-radius:10px;padding:0 6px;font-size:12px;cursor:help}
 .issues{background:#fff3cd;color:#664d03;border-radius:8px;padding:8px 10px;font-size:12.5px;margin-bottom:12px}
 .ni{padding:0 10px 6px;font-size:12px;color:var(--fb-accent);word-break:break-word}.ni:empty{display:none}
@@ -732,6 +743,27 @@ class FlowBuilderPanel extends HTMLElement {
     this._markDirty(true); this._renderAll(); this._select({ kind: 'node', id: n.id });
   }
 
+  /* ---------------- Geräte-Modell für die Auswahl ---------------- */
+  _deviceModel() {
+    const hs = this._hass; const states = hs.states || {}; const ents = hs.entities || {}; const devs = hs.devices || {}; const areas = hs.areas || {};
+    const name = (id) => (states[id] && states[id].attributes.friendly_name) || id;
+    const cat = (id) => (ents[id] && ents[id].entity_category) || null;
+    const byName = (a, b) => name(a).localeCompare(name(b), 'de');
+    const sortE = (a, b) => (!!cat(a) - !!cat(b)) || byName(a, b);
+    const byDev = {}; const orphan = [];
+    for (const id of Object.keys(states)) {
+      const reg = ents[id];
+      if (reg && reg.hidden) continue;
+      if (reg && reg.device_id && devs[reg.device_id]) (byDev[reg.device_id] = byDev[reg.device_id] || []).push(id); else orphan.push(id);
+    }
+    const devices = Object.entries(byDev).map(([did, list]) => {
+      const d = devs[did];
+      const aid = d.area_id || (list.map((i) => ents[i] && ents[i].area_id).find((a) => a && areas[a]));
+      return { id: did, name: d.name_by_user || d.name || did, area: aid && areas[aid] ? areas[aid].name : '', entities: list.sort(sortE) };
+    }).sort((a, b) => a.name.localeCompare(b.name, 'de'));
+    return { devices, orphan: orphan.sort(sortE), name, cat, all: Object.keys(states) };
+  }
+
   /* ---------------- Hinweise (Validierung) ---------------- */
   _issues(node) {
     const out = []; const c = node.config || {}; const t = node.type;
@@ -765,7 +797,15 @@ class FlowBuilderPanel extends HTMLElement {
     if (t === 'repeat' && c.mode === 'items' && !c.items) out.push('Liste ist leer');
     return out;
   }
+  _updateIssues() {
+    if (!this.$issues) return;
+    const node = this._node(this.$issues.id); if (!node) return;
+    const items = this._issues(node);
+    this.$issues.el.replaceChildren(...items.map((i) => h('div', {}, '⚠ ' + i)));
+    this.$issues.el.style.display = items.length ? '' : 'none';
+  }
   _updateBadges() {
+    this._updateIssues();
     if (!this.flow || !this.$world) return;
     for (const node of this.flow.nodes) {
       const b = this.$world.querySelector(`[data-id="${node.id}"] .badge`); if (!b) continue;
@@ -807,7 +847,7 @@ class FlowBuilderPanel extends HTMLElement {
 
   /* ---------------- Inspector ---------------- */
   _renderInspector() {
-    const box = this.$inspector; box.replaceChildren();
+    const box = this.$inspector; box.replaceChildren(); this.$issues = null;
     if (!this.sel) { box.append(h('div', { class: 'empty' }, 'Wähle einen Baustein aus, um ihn zu konfigurieren.')); return; }
     if (this.sel.kind === 'edge') {
       box.append(h('h2', {}, 'Verbindung'), h('div', { class: 'desc' }, 'Diese Verbindung ausgewählt.'),
@@ -816,9 +856,9 @@ class FlowBuilderPanel extends HTMLElement {
     }
     const node = this._node(this.sel.id); if (!node) return;
     const d = typeDef(node.type);
-    const issues = this._issues(node);
-    box.append(h('h2', {}, d.label), h('div', { class: 'desc' }, d.desc),
-      issues.length ? h('div', { class: 'issues' }, ...issues.map((i) => h('div', {}, '⚠ ' + i))) : null,
+    this.$issues = { el: h('div', { class: 'issues' }), id: node.id };
+    this._updateIssues();
+    box.append(h('h2', {}, d.label), h('div', { class: 'desc' }, d.desc), this.$issues.el,
       ...d.form(this._ui(node), node.config, node),
       h('div', { style: 'display:flex;gap:8px;margin-top:8px' },
         h('button', { class: 'btn', onClick: () => this._dup(node) }, h('ha-icon', { icon: 'mdi:content-copy' }), 'Duplizieren'),
@@ -831,6 +871,68 @@ class FlowBuilderPanel extends HTMLElement {
     const field = (label, input, hint) => h('div', { class: 'field' }, h('label', {}, label), input, hint ? h('div', { class: 'hint' }, hint) : null);
     const dl = (id, items) => h('datalist', { id }, ...items.map(([v, l]) => h('option', { value: v }, l)));
     const entityList = () => Object.keys(hass().states).sort().map((id) => [id, hass().states[id].attributes.friendly_name || '']);
+    const hasReg = () => !!(hass().devices && hass().entities && Object.keys(hass().devices).length);
+    /** Zweistufige Auswahl: erst Gerät suchen, dann dessen Entitäten ankreuzen (oder Entität direkt suchen). */
+    const picker = (label, c, key, multi) => {
+      if (multi && !Array.isArray(c[key])) c[key] = [];
+      const model = self._deviceModel(); const states = hass().states;
+      const get = () => (multi ? c[key] : (c[key] ? [c[key]] : []));
+      const set = (list) => { c[key] = multi ? list : (list[0] || ''); self._touch(node); drawChips(); drawEnts(); };
+      const toggle = (id, on) => { const rest = get().filter((x) => x !== id); set(on ? (multi ? [...rest, id] : [id]) : rest); };
+      const chips = h('div', { class: 'chips' });
+      const drawChips = () => chips.replaceChildren(...get().map((id) => h('span', { class: 'chip', title: id }, model.name(id),
+        h('b', { onClick: () => set(get().filter((x) => x !== id)) }, '×'))));
+      const input = h('input', { type: 'text', autocomplete: 'off', placeholder: 'Gerät oder Entität suchen …' });
+      const dd = h('div', { class: 'dd', style: 'display:none' });
+      const panel = h('div', {});
+      let current = null;
+      const hide = () => { dd.style.display = 'none'; };
+      const pick = (dev) => { current = dev; input.value = ''; hide(); drawEnts(); };
+      const rel = (id) => { const n = model.name(id); const dn = current && current.name; return dn && n.startsWith(dn) && n.length > dn.length ? n.slice(dn.length).trim() : n; };
+      function drawEnts() {
+        panel.replaceChildren();
+        if (!current) return;
+        const prim = current.entities.filter((id) => !model.cat(id));
+        const head = h('div', { class: 'eh' }, h('span', { style: 'flex:1' }, current.name + (current.area ? ' · ' + current.area : '')),
+          multi ? h('button', { class: 'btn', title: 'Alle Haupt-Entitäten dieses Geräts', onClick: () => set([...new Set([...get(), ...prim])]) }, 'Alle') : null,
+          h('button', { class: 'btn', title: 'Anderes Gerät wählen', onClick: () => { current = null; drawEnts(); input.focus(); } }, '×'));
+        panel.append(h('div', { class: 'ents' }, head, ...current.entities.map((id) => {
+          const on = get().includes(id); const tag = model.cat(id);
+          const cb = h('input', { type: multi ? 'checkbox' : 'radio', name: 'pk' + key, ...(on ? { checked: true } : {}) });
+          cb.addEventListener('change', () => toggle(id, cb.checked));
+          return h('label', { class: 'row' }, cb, h('span', {}, rel(id) + (tag ? ` (${tag === 'diagnostic' ? 'Diagnose' : 'Konfiguration'})` : ''),
+            h('small', {}, `${id} · ${states[id].state}`)));
+        })));
+      }
+      const item = (title, sub, fn) => h('div', { class: 'it', onMousedown: (e) => e.preventDefault(), onClick: fn }, title, sub ? h('small', {}, sub) : null);
+      const drawDD = () => {
+        const q = input.value.trim().toLowerCase();
+        const has = (...parts) => !q || parts.some((x) => String(x).toLowerCase().includes(q));
+        const devs = model.devices.filter((d) => has(d.name, d.area) || d.entities.some((e) => has(e))).slice(0, 40);
+        const none = { id: '__none', name: 'Ohne Gerät (Helfer, Gruppen, Vorlagen …)', area: '', entities: model.orphan };
+        const rows = [];
+        if (devs.length || (model.orphan.length && has(none.name))) rows.push(h('h4', {}, 'Geräte'));
+        devs.forEach((d) => rows.push(item(d.name, `${d.area ? d.area + ' · ' : ''}${d.entities.length} Entitäten`, () => pick(d))));
+        if (model.orphan.length && has(none.name, 'helfer', 'gruppe')) rows.push(item(none.name, `${model.orphan.length} Entitäten`, () => pick(none)));
+        if (q.length >= 2) {
+          const hits = model.all.filter((id) => id.toLowerCase().includes(q) || model.name(id).toLowerCase().includes(q)).slice(0, 12);
+          if (hits.length) {
+            rows.push(h('h4', {}, 'Einzelne Entitäten'));
+            hits.forEach((id) => rows.push(item(model.name(id), id, () => { toggle(id, true); input.value = ''; hide(); })));
+          }
+        }
+        dd.replaceChildren(...(rows.length ? rows : [h('div', { class: 'none' }, 'Nichts gefunden')]));
+        dd.style.display = 'block';
+      };
+      input.addEventListener('focus', drawDD); input.addEventListener('input', drawDD);
+      input.addEventListener('blur', () => setTimeout(hide, 150));
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') hide();
+        if (e.key === 'Enter') { const v = input.value.trim(); if (states[v]) { toggle(v, true); input.value = ''; hide(); } }
+      });
+      drawChips();
+      return field(label, h('div', { class: 'picker' }, chips, input, dd, panel));
+    };
     const ui = {
       text: (label, c, key, o = {}) => field(label, h('input', { type: 'text', value: c[key] ?? '', placeholder: o.placeholder || '', onInput: (e) => { c[key] = e.target.value; self._touch(node); } }), o.hint),
       textarea: (label, c, key, o = {}) => field(label, h('textarea', { rows: 3, value: c[key] ?? '', onInput: (e) => { c[key] = e.target.value; self._touch(node); } }), o.hint),
@@ -846,11 +948,13 @@ class FlowBuilderPanel extends HTMLElement {
         });
         return field(label, wrap);
       },
-      entity: (label, c, key) => {
+      entityFlat: (label, c, key) => {
         const id = 'dl' + uid();
         return field(label, h('div', {}, dl(id, entityList()), h('input', { type: 'text', list: id, value: c[key] || '', placeholder: 'z. B. light.wohnzimmer', onInput: (e) => { c[key] = e.target.value.trim(); self._touch(node); } })));
       },
-      entities: (label, c, key) => {
+      entity: (label, c, key) => (hasReg() ? picker(label, c, key, false) : ui.entityFlat(label, c, key)),
+      entities: (label, c, key) => (hasReg() ? picker(label, c, key, true) : ui.entitiesFlat(label, c, key)),
+      entitiesFlat: (label, c, key) => {
         if (!Array.isArray(c[key])) c[key] = [];
         const id = 'dl' + uid();
         const chips = h('div', { class: 'chips' });

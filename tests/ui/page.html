@@ -5,7 +5,22 @@
 window.saved = [];
 window.runs = [];
 const hass = {
-  states: { 'sensor.temp': { state: '21', attributes: { friendly_name: 'Temperatur' } }, 'light.wz': { state: 'off', attributes: { friendly_name: 'Wohnzimmer' } } },
+  states: {
+    'sensor.temp': { state: '21', attributes: { friendly_name: 'Wetterstation Temperatur' } },
+    'sensor.hum': { state: '40', attributes: { friendly_name: 'Wetterstation Luftfeuchtigkeit' } },
+    'sensor.wetter_batt': { state: '90', attributes: { friendly_name: 'Wetterstation Batterie' } },
+    'light.wz': { state: 'off', attributes: { friendly_name: 'Lampe Wohnzimmer' } },
+    'light.wz_night': { state: 'off', attributes: { friendly_name: 'Lampe Wohnzimmer Nachtlicht' } },
+    'input_boolean.gast': { state: 'off', attributes: { friendly_name: 'Gast zu Besuch' } },
+  },
+  devices: { d1: { id: 'd1', name: 'Wetterstation', area_id: 'kueche' }, d2: { id: 'd2', name: 'Lampe Wohnzimmer', area_id: null } },
+  entities: {
+    'sensor.temp': { entity_id: 'sensor.temp', device_id: 'd1' },
+    'sensor.hum': { entity_id: 'sensor.hum', device_id: 'd1' },
+    'sensor.wetter_batt': { entity_id: 'sensor.wetter_batt', device_id: 'd1', entity_category: 'diagnostic' },
+    'light.wz': { entity_id: 'light.wz', device_id: 'd2' },
+    'light.wz_night': { entity_id: 'light.wz_night', device_id: 'd2' },
+  },
   services: { light: { turn_on: { name: 'Turn on' } }, homeassistant: { turn_on: { name: 'on' }, turn_off: {}, toggle: {} }, notify: { mobile_app_x: {} }, persistent_notification: { create: {} } },
   areas: { kueche: { area_id: 'kueche', name: 'Küche' } },
   labels: { nacht: { label_id: 'nacht', name: 'Nachtlicht' } },
