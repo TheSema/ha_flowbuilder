@@ -1,0 +1,7 @@
+run_flow:
+  fields:
+    flow:
+      required: true
+      example: "Nachtlicht"
+      selector:
+        text:

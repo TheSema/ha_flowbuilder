@@ -1,0 +1,6 @@
+{
+  "config": {
+    "step": {"user": {"title": "Flow Builder", "description": "Graphical drag & drop automation editor. After setup, \"Flow Builder\" appears in the sidebar."}},
+    "abort": {"single_instance_allowed": "Flow Builder is already set up."}
+  }
+}
