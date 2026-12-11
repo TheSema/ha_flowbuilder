@@ -20,6 +20,7 @@ Zeitsteuerung, Schleifen und allen Geräten deiner Home-Assistant-Installation.
 * Bausteine aus der linken Leiste auf die Fläche **ziehen** (oder anklicken). Zum Einstieg gibt es oben **Vorlagen**.
 * **Verbinden:** am Kreis rechts eines Bausteins ziehen und auf dem nächsten Baustein loslassen.
   Ein Ausgang darf mehrere Ziele haben – diese Pfade laufen **parallel**.
+* Zustände (von/zu, „Auf Zustand warten“, Splitter-Werte) wählst du aus einer **Liste der möglichen Zustände** des Geräts (z. B. „offen (on)“); „Eigener Wert …“ ist nur die Ausnahme. Bei Zahlen-Sensoren gibt es keine feste Liste, dort tippst du den Wert.
 * Geräte wählst du in zwei Schritten: erst das **Gerät** suchen, dann dessen **Entitäten** ankreuzen. Einzelne Entitäten und Helfer ohne Gerät findest du über die Suche.
 * Baustein anklicken → rechts konfigurieren. Ein **⚠** am Baustein zeigt Probleme (nicht verbunden, Gerät/Dienst existiert nicht, …).
 * **Speichern**, dann **Aktiv** anhaken. „Jetzt ausführen“ testet den Flow; die Bausteine leuchten live

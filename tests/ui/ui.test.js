@@ -69,8 +69,8 @@ const assert = require('assert');
   await click('.inspector .dd .it', { hasText: 'light.wz_night' }).click();
   await asearch.fill('Ohne Gerät');
   await click('.inspector .dd .it', { hasText: 'Ohne Gerät' }).click();
-  assert.equal(await click('.inspector .ents label.row').count(), 1, 'Helfer ohne Gerät');
-  await click('.inspector .ents label.row input').check();
+  assert.equal(await click('.inspector .ents label.row').count(), 3, 'Helfer ohne Gerät');
+  await click('.inspector .ents label.row', { hasText: 'Gast zu Besuch' }).locator('input').check();
 
   // 5) Duplizieren, Kopieren/Einfügen, Rückgängig/Wiederholen
   await click('.inspector button', { hasText: 'Duplizieren' }).click();
@@ -129,6 +129,53 @@ const assert = require('assert');
   await p.waitForTimeout(200);
   assert.equal(await nodes.count(), 5, 'Vorlage: Trigger, Splitter, 3x Benachrichtigung');
   assert.equal(await p.locator('flowbuilder-panel svg.edges path.hit').count(), 4, 'Vorlage ist verbunden');
+  // 11) Zustands-Dropdown mit „Eigener Wert …“ als Ausnahme
+  const cfgOf = (i) => p.evaluate((i) => document.querySelector('flowbuilder-panel').flow.nodes[i].config, i);
+  const pickEntity = async (query, idPattern) => {
+    const inp = click('.inspector .picker input[type=text]').first();
+    await inp.fill(query);
+    await click('.inspector .picker .dd .it', { hasText: idPattern }).first().click();
+  };
+  await drop('Auf Zustand warten', 500, 700);
+  await nodes.last().locator('.nh').click();
+  const waitIdx = (await p.evaluate(() => document.querySelector('flowbuilder-panel').flow.nodes.length)) - 1;
+  const stateField = p.locator('flowbuilder-panel .inspector .field', { hasText: 'Zustand' }).filter({ has: p.locator('select, input') }).last();
+  assert.equal(await stateField.locator('select').count(), 0, 'ohne Gerät: noch kein Dropdown (nur Textfeld)');
+  await pickEntity('light.wz', /light\.wz\s*$/);
+  const sel = p.locator('flowbuilder-panel .inspector .sc select');
+  assert.equal(await sel.count(), 1, 'Dropdown erscheint nach Geräteauswahl');
+  const texts = await sel.locator('option').allInnerTexts();
+  assert.ok(texts.includes('an (on)') && texts.includes('aus (off)'), 'Zustände des Lichts: ' + texts);
+  assert.ok(texts.includes('nicht verfügbar (unavailable)'), 'Sonderzustände vorhanden');
+  assert.equal(texts[texts.length - 1], 'Eigener Wert …', 'Eigener Wert steht ganz unten');
+  await sel.selectOption('off');
+  assert.equal((await cfgOf(waitIdx)).to, 'off');
+  assert.equal(await p.locator('flowbuilder-panel .inspector .sc input').count(), 0, 'kein Textfeld im Standardfall');
+  await sel.selectOption('__custom');
+  await p.locator('flowbuilder-panel .inspector .sc input').fill('standby');
+  assert.equal((await cfgOf(waitIdx)).to, 'standby', 'eigener Wert wird übernommen');
+
+  // Gerät wechseln -> Zustandsliste passt sich an (Tür: offen/geschlossen, Auswahl-Helfer: eigene Optionen)
+  await click('.inspector .picker .chip b').first().click();
+  await pickEntity('Haustür', /binary_sensor\.tuer/);
+  assert.ok((await p.locator('flowbuilder-panel .inspector .sc select option').allInnerTexts()).includes('offen (on)'), 'Tür: offen (on)');
+  await click('.inspector .picker .chip b').first().click();
+  await pickEntity('input_select.modus', /input_select\.modus/);
+  const modus = await p.locator('flowbuilder-panel .inspector .sc select option').allInnerTexts();
+  assert.ok(['Tag', 'Nacht', 'Urlaub'].every((m) => modus.includes(m)), 'Optionen des Auswahl-Helfers: ' + modus);
+
+  // Auslöser: "Zu Zustand" ist optional; Attribut schaltet auf Textfeld um
+  await drop('Gerät ändert Zustand', 500, 400);
+  await nodes.last().locator('.nh').click();
+  await pickEntity('Haustür', /binary_sensor\.tuer/);
+  const toSel = p.locator('flowbuilder-panel .inspector .field', { hasText: 'Zu Zustand' }).locator('select');
+  assert.equal((await toSel.locator('option').first().innerText()), '— beliebig —');
+  await toSel.selectOption('on');
+  const trigIdx = (await p.evaluate(() => document.querySelector('flowbuilder-panel').flow.nodes.length)) - 1;
+  assert.equal((await cfgOf(trigIdx)).to, 'on');
+  await p.locator('flowbuilder-panel .inspector .field', { hasText: 'Attribut (optional)' }).locator('input').fill('battery');
+  assert.equal(await toSel.count() === 0 || !(await toSel.isVisible().catch(() => false)), true, 'mit Attribut: Textfeld statt Zustandsliste');
+
   await p.screenshot({ path: process.env.SHOT || path.join(require('os').tmpdir(), 'fb-ui.png') });
 
   assert.deepEqual(errs, [], 'keine Konsolenfehler');

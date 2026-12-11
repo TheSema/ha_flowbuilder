@@ -11,6 +11,8 @@ const hass = {
     'sensor.wetter_batt': { state: '90', attributes: { friendly_name: 'Wetterstation Batterie' } },
     'light.wz': { state: 'off', attributes: { friendly_name: 'Lampe Wohnzimmer' } },
     'light.wz_night': { state: 'off', attributes: { friendly_name: 'Lampe Wohnzimmer Nachtlicht' } },
+    'binary_sensor.tuer': { state: 'off', attributes: { friendly_name: 'Haustür', device_class: 'door' } },
+    'input_select.modus': { state: 'Tag', attributes: { friendly_name: 'Modus', options: ['Tag', 'Nacht', 'Urlaub'] } },
     'input_boolean.gast': { state: 'off', attributes: { friendly_name: 'Gast zu Besuch' } },
   },
   devices: { d1: { id: 'd1', name: 'Wetterstation', area_id: 'kueche' }, d2: { id: 'd2', name: 'Lampe Wohnzimmer', area_id: null } },

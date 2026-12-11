@@ -38,9 +38,9 @@ const NODE_TYPES = {
     },
     form: (u, c) => [
       u.entities('Geräte / Sensoren', c, 'entities'),
-      u.text('Attribut (optional)', c, 'attribute', { hint: 'leer = der Zustand selbst; z. B. battery, brightness, temperature' }),
-      u.text('Von Wert (optional)', c, 'from', { hint: 'leer = beliebig' }),
-      u.text('Zu Wert (optional)', c, 'to', { hint: 'z. B. on, off, home, open' }),
+      u.text('Attribut (optional)', c, 'attribute', { hint: 'leer = der Zustand selbst; z. B. battery, brightness, temperature', onChange: () => u.refresh() }),
+      u.stateSelect('Von Zustand (optional)', c, 'from', () => (c.attribute ? [] : c.entities), { optional: true, hint: 'leer = beliebig' }),
+      u.stateSelect('Zu Zustand (optional)', c, 'to', () => (c.attribute ? [] : c.entities), { optional: true, hint: 'leer = beliebig. Eigene Werte über „Eigener Wert …“' }),
       u.text('Schwelle: über … (optional)', c, 'above', { hint: 'löst aus, wenn der Wert diese Zahl überschreitet' }),
       u.text('Schwelle: unter … (optional)', c, 'below', { hint: 'löst aus, wenn der Wert diese Zahl unterschreitet (z. B. Batterie < 20)' }),
       u.number('Wert halten für … Sekunden', c, 'for_seconds', { hint: '0 = sofort auslösen' }),
@@ -121,7 +121,7 @@ const NODE_TYPES = {
     defaults: () => ({ entity_id: '', to: 'off', timeout_seconds: 300 }),
     ports: () => [{ id: 'out', label: 'Erreicht' }, { id: 'timeout', label: 'Zeit um' }],
     summary: (c) => `${c.entity_id || '…'} = ${c.to}`,
-    form: (u, c) => [u.entity('Gerät', c, 'entity_id'), u.text('Zustand', c, 'to'), u.number('Zeitlimit (Sek., 0 = unendlich)', c, 'timeout_seconds')],
+    form: (u, c) => [u.entity('Gerät', c, 'entity_id'), u.stateSelect('Zustand', c, 'to', () => [c.entity_id]), u.number('Zeitlimit (Sek., 0 = unendlich)', c, 'timeout_seconds')],
   },
   set_var: {
     cat: 'logic', label: 'Variable setzen', icon: 'mdi:variable', color: '#8b5cf6',
@@ -186,6 +186,38 @@ const realType = (key) => NODE_TYPES[key].alias || key;
 const typeDef = (type) => NODE_TYPES[type];
 const portsOf = (node) => { const d = typeDef(node.type); return d.ports ? d.ports(node.config) : ONE; };
 const isTrigger = (type) => type.startsWith('trigger_');
+
+/* ------------------------------------------------------------------ Mögliche Zustände */
+const STATE_LABELS = {
+  on: 'an', off: 'aus', open: 'offen', closed: 'geschlossen', opening: 'öffnet', closing: 'schließt',
+  locked: 'verriegelt', unlocked: 'entriegelt', locking: 'verriegelt gerade', unlocking: 'entriegelt gerade', jammed: 'blockiert',
+  home: 'zu Hause', not_home: 'abwesend', playing: 'spielt', paused: 'pausiert', idle: 'untätig', standby: 'Standby', buffering: 'puffert',
+  armed_home: 'scharf (zu Hause)', armed_away: 'scharf (abwesend)', armed_night: 'scharf (Nacht)', armed_vacation: 'scharf (Urlaub)',
+  armed_custom_bypass: 'scharf (benutzerdefiniert)', disarmed: 'unscharf', triggered: 'ausgelöst', pending: 'ausstehend', arming: 'wird scharf', disarming: 'wird unscharf',
+  cleaning: 'reinigt', docked: 'angedockt', returning: 'kehrt zurück', error: 'Fehler', mowing: 'mäht',
+  above_horizon: 'Sonne oben', below_horizon: 'Sonne unten', heat: 'Heizen', cool: 'Kühlen', auto: 'Automatik', heat_cool: 'Heizen/Kühlen', dry: 'Entfeuchten', fan_only: 'Nur Lüfter',
+  active: 'aktiv', sunny: 'sonnig', cloudy: 'bewölkt', partlycloudy: 'teils bewölkt', rainy: 'regnerisch', pouring: 'Starkregen', snowy: 'Schnee', fog: 'Nebel',
+  windy: 'windig', lightning: 'Gewitter', hail: 'Hagel', 'clear-night': 'klare Nacht', unavailable: 'nicht verfügbar', unknown: 'unbekannt',
+};
+const BINARY_LABELS = {
+  door: ['offen', 'geschlossen'], window: ['offen', 'geschlossen'], opening: ['offen', 'geschlossen'], garage_door: ['offen', 'geschlossen'],
+  motion: ['Bewegung erkannt', 'keine Bewegung'], occupancy: ['belegt', 'frei'], presence: ['anwesend', 'abwesend'],
+  smoke: ['Rauch erkannt', 'kein Rauch'], gas: ['Gas erkannt', 'kein Gas'], moisture: ['nass', 'trocken'], carbon_monoxide: ['CO erkannt', 'kein CO'],
+  problem: ['Problem', 'in Ordnung'], safety: ['unsicher', 'sicher'], tamper: ['Manipulation', 'in Ordnung'], battery: ['schwach', 'normal'],
+  connectivity: ['verbunden', 'getrennt'], plug: ['eingesteckt', 'ausgesteckt'], power: ['Strom an', 'Strom aus'], lock: ['entriegelt', 'verriegelt'], vibration: ['Vibration', 'ruhig'],
+};
+const FIXED_STATES = {
+  light: ['on', 'off'], switch: ['on', 'off'], input_boolean: ['on', 'off'], fan: ['on', 'off'], automation: ['on', 'off'], script: ['on', 'off'], siren: ['on', 'off'],
+  humidifier: ['on', 'off'], remote: ['on', 'off'], update: ['on', 'off'], schedule: ['on', 'off'], calendar: ['on', 'off'], binary_sensor: ['on', 'off'],
+  cover: ['open', 'closed', 'opening', 'closing'], valve: ['open', 'closed', 'opening', 'closing'],
+  lock: ['locked', 'unlocked', 'locking', 'unlocking', 'jammed', 'open', 'opening'],
+  media_player: ['off', 'on', 'idle', 'playing', 'paused', 'standby', 'buffering'],
+  person: ['home', 'not_home'], device_tracker: ['home', 'not_home'],
+  alarm_control_panel: ['disarmed', 'armed_home', 'armed_away', 'armed_night', 'armed_vacation', 'armed_custom_bypass', 'pending', 'arming', 'disarming', 'triggered'],
+  vacuum: ['cleaning', 'docked', 'idle', 'paused', 'returning', 'error'], lawn_mower: ['mowing', 'docked', 'paused', 'returning', 'error'],
+  sun: ['above_horizon', 'below_horizon'], timer: ['idle', 'active', 'paused'],
+  weather: ['clear-night', 'cloudy', 'fog', 'hail', 'lightning', 'lightning-rainy', 'partlycloudy', 'pouring', 'rainy', 'snowy', 'snowy-rainy', 'sunny', 'windy', 'windy-variant', 'exceptional'],
+};
 
 /* ------------------------------------------------------------------ Vorlagen */
 const mk = (key, x, y, over = {}) => ({ id: uid(), type: realType(key), x, y, config: { ...NODE_TYPES[key].defaults(), ...over } });
@@ -284,6 +316,8 @@ svg.edges path.tmp{stroke:var(--fb-accent);stroke-dasharray:6 4}
 .ok-t{color:#10b981}.err-t{color:#e53935}
 .warn{background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:4px 12px;font-size:12px}
 .picker{position:relative}
+.sc{flex:1;min-width:0}.sc select,.sc input{width:100%;margin-bottom:4px}
+.case .row{align-items:flex-start}.case .row>select{flex:0 0 44%;width:auto;min-width:0}.case .row>input{flex:1;min-width:0;width:auto}.case .row>.sc select,.case .row>.sc input{margin-bottom:0}
 .dd{position:absolute;left:0;right:0;top:100%;z-index:30;max-height:280px;overflow:auto;background:var(--fb-card);border:1px solid var(--fb-line);border-radius:8px;box-shadow:0 4px 14px rgba(0,0,0,.25);margin-top:2px}
 .dd h4{margin:0;padding:4px 10px;font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--fb-sub);background:var(--fb-bg)}
 .dd .it{padding:6px 10px;cursor:pointer;font-size:13px}.dd .it:hover{background:var(--fb-bg)}
@@ -764,6 +798,34 @@ class FlowBuilderPanel extends HTMLElement {
     return { devices, orphan: orphan.sort(sortE), name, cat, all: Object.keys(states) };
   }
 
+  /** Mögliche Zustände der Entitäten: [{value, label, special}] – leer, wenn es keine feste Liste gibt (z. B. Zahlen-Sensoren). */
+  _possibleStates(ids) {
+    const states = (this._hass && this._hass.states) || {};
+    const regular = new Map(); const special = new Map();
+    const add = (map, value, label) => { value = String(value); if (value && !map.has(value)) map.set(value, label || STATE_LABELS[value] || ''); };
+    let any = false;
+    for (const id of ids) {
+      const st = states[id]; if (!st) continue;
+      any = true;
+      const dom = id.split('.')[0]; const a = st.attributes || {};
+      if (dom === 'binary_sensor') {
+        const bl = BINARY_LABELS[a.device_class];
+        add(regular, 'on', bl && bl[0]); add(regular, 'off', bl && bl[1]);
+      } else if (dom === 'climate') {
+        add(regular, 'off'); (a.hvac_modes || ['heat', 'cool', 'auto']).forEach((m) => add(regular, m));
+      } else if (Array.isArray(a.options) && a.options.length) {
+        a.options.forEach((o) => add(regular, o, STATE_LABELS[o] && dom !== 'select' && dom !== 'input_select' ? STATE_LABELS[o] : ''));
+      } else if (FIXED_STATES[dom]) {
+        FIXED_STATES[dom].forEach((v) => add(regular, v));
+      } else if (!isFinite(parseFloat(st.state)) && !['unavailable', 'unknown'].includes(st.state)) {
+        add(regular, st.state);   // Text-Sensor: wenigstens der aktuelle Wert
+      }
+    }
+    if (any) { add(special, 'unavailable'); add(special, 'unknown'); }
+    const mapOut = (m, sp) => [...m].map(([value, label]) => ({ value, label, special: sp }));
+    return [...mapOut(regular, false), ...mapOut(special, true)];
+  }
+
   /* ---------------- Hinweise (Validierung) ---------------- */
   _issues(node) {
     const out = []; const c = node.config || {}; const t = node.type;
@@ -871,13 +933,44 @@ class FlowBuilderPanel extends HTMLElement {
     const field = (label, input, hint) => h('div', { class: 'field' }, h('label', {}, label), input, hint ? h('div', { class: 'hint' }, hint) : null);
     const dl = (id, items) => h('datalist', { id }, ...items.map(([v, l]) => h('option', { value: v }, l)));
     const entityList = () => Object.keys(hass().states).sort().map((id) => [id, hass().states[id].attributes.friendly_name || '']);
+    let refreshers = [];
+    const refreshAll = () => { refreshers = refreshers.filter((w) => w.isConnected); refreshers.forEach((w) => w._draw()); };
+    /** Dropdown mit den möglichen Zuständen der Geräte (ents()); „Eigener Wert …“ ist die Ausnahme. */
+    const stateCtl = (cfg, key, ents, o = {}) => {
+      const wrap = h('div', { class: 'sc' });
+      let custom = null;
+      const changed = () => (o.onChange ? o.onChange() : self._touch(node));
+      const draw = () => {
+        const list = self._possibleStates(ents().filter(Boolean));
+        const cur = String(cfg[key] ?? '');
+        const text = () => h('input', { type: 'text', value: cur, placeholder: o.placeholder || 'Eigener Wert', onInput: (e) => { cfg[key] = e.target.value; changed(); } });
+        wrap.replaceChildren();
+        if (!list.length) { wrap.append(text()); return; }
+        const known = cur === '' || list.some((x) => x.value === cur);
+        const isCustom = custom === null ? !known : custom;
+        const opt = (x) => h('option', { value: x.value }, x.label && x.label !== x.value ? `${x.label} (${x.value})` : x.value);
+        const regular = list.filter((x) => !x.special); const special = list.filter((x) => x.special);
+        const sel = h('select', { value: isCustom ? '__custom' : cur, onChange: (e) => {
+          const v = e.target.value;
+          if (v === '__custom') { custom = true; if (known) { cfg[key] = ''; changed(); } draw(); const i = wrap.querySelector('input'); if (i) i.focus(); }
+          else { custom = false; cfg[key] = v; changed(); draw(); }
+        } },
+        o.optional ? h('option', { value: '' }, '— beliebig —') : (cur === '' ? h('option', { value: '', disabled: true }, '— Zustand wählen —') : null),
+        h('optgroup', { label: 'Mögliche Zustände' }, ...regular.map(opt)),
+        special.length ? h('optgroup', { label: 'Sonderzustände' }, ...special.map(opt)) : null,
+        h('option', { value: '__custom' }, 'Eigener Wert …'));
+        wrap.append(sel, ...(isCustom ? [text()] : []));
+      };
+      wrap._draw = draw; draw(); refreshers.push(wrap);
+      return wrap;
+    };
     const hasReg = () => !!(hass().devices && hass().entities && Object.keys(hass().devices).length);
     /** Zweistufige Auswahl: erst Gerät suchen, dann dessen Entitäten ankreuzen (oder Entität direkt suchen). */
     const picker = (label, c, key, multi) => {
       if (multi && !Array.isArray(c[key])) c[key] = [];
       const model = self._deviceModel(); const states = hass().states;
       const get = () => (multi ? c[key] : (c[key] ? [c[key]] : []));
-      const set = (list) => { c[key] = multi ? list : (list[0] || ''); self._touch(node); drawChips(); drawEnts(); };
+      const set = (list) => { c[key] = multi ? list : (list[0] || ''); self._touch(node); drawChips(); drawEnts(); refreshAll(); };
       const toggle = (id, on) => { const rest = get().filter((x) => x !== id); set(on ? (multi ? [...rest, id] : [id]) : rest); };
       const chips = h('div', { class: 'chips' });
       const drawChips = () => chips.replaceChildren(...get().map((id) => h('span', { class: 'chip', title: id }, model.name(id),
@@ -934,7 +1027,10 @@ class FlowBuilderPanel extends HTMLElement {
       return field(label, h('div', { class: 'picker' }, chips, input, dd, panel));
     };
     const ui = {
-      text: (label, c, key, o = {}) => field(label, h('input', { type: 'text', value: c[key] ?? '', placeholder: o.placeholder || '', onInput: (e) => { c[key] = e.target.value; self._touch(node); } }), o.hint),
+      refresh: refreshAll,
+      stateCtl,
+      stateSelect: (label, c, key, ents, o = {}) => field(label, stateCtl(c, key, ents, o), o.hint),
+      text: (label, c, key, o = {}) => field(label, h('input', { type: 'text', value: c[key] ?? '', placeholder: o.placeholder || '', onInput: (e) => { c[key] = e.target.value; self._touch(node); if (o.onChange) o.onChange(); } }), o.hint),
       textarea: (label, c, key, o = {}) => field(label, h('textarea', { rows: 3, value: c[key] ?? '', onInput: (e) => { c[key] = e.target.value; self._touch(node); } }), o.hint),
       number: (label, c, key, o = {}) => field(label, h('input', { type: 'number', value: c[key] ?? 0, min: o.min, onInput: (e) => { c[key] = e.target.value === '' ? 0 : Number(e.target.value); self._touch(node); } }), o.hint),
       time: (label, c, key) => field(label, h('input', { type: 'time', step: 1, value: c[key] || '00:00:00', onInput: (e) => { c[key] = e.target.value.length === 5 ? e.target.value + ':00' : e.target.value; self._touch(node); } })),
@@ -1024,7 +1120,9 @@ class FlowBuilderPanel extends HTMLElement {
               h('button', { class: 'btn danger', title: 'Fall entfernen', onClick: () => { c.cases.splice(i, 1); self._touch(node, true); redraw(); } }, '×')),
             h('div', { class: 'row' },
               h('select', { value: k.op, onChange: (e) => { k.op = e.target.value; self._touch(node, true); redraw(); } }, ...OPS.map(([v, l]) => h('option', { value: v }, l))),
-              h('input', { type: 'text', value: k.value, placeholder: 'Wert', onInput: (e) => { k.value = e.target.value; self._touch(node, true); } }),
+              ['eq', 'ne'].includes(k.op) && c.source === 'state'
+                ? ui.stateCtl(k, 'value', () => [c.entity_id], { placeholder: 'Wert', onChange: () => self._touch(node, true) })
+                : h('input', { type: 'text', value: k.value, placeholder: 'Wert', onInput: (e) => { k.value = e.target.value; self._touch(node, true); } }),
               k.op === 'between' ? h('input', { type: 'text', value: k.value2 || '', placeholder: 'bis', onInput: (e) => { k.value2 = e.target.value; self._touch(node, true); } }) : null))));
         };
         redraw();
