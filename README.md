@@ -1,5 +1,11 @@
 # Flow Builder für Home Assistant
 
+> [!WARNING]
+> **KI-generierter Code („vibe coded“).** Diese Integration wurde vollständig mit einer KI erstellt und nur automatisiert getestet –
+> nicht in einer echten Home-Assistant-Installation und nicht von einem Menschen geprüft. Sie kann Fehler enthalten und Geräte
+> unerwartet schalten. **Nutzung auf eigene Gefahr:** erst in einer Testumgebung ausprobieren, Backup anlegen, Code vor dem Einsatz
+> selbst prüfen und keine sicherheitskritischen Abläufe (Heizung, Schlösser, Alarm, Wasser) darauf verlassen.
+
 Grafischer Drag-&-Drop-Editor für Automationen – ähnlich den Alexa-Routinen, aber mit
 Verzweigungen (Splitter), Zeitsteuerung und allen Geräten deiner Home-Assistant-Installation.
 

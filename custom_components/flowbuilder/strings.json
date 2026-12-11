@@ -1,6 +1,13 @@
 {
   "config": {
-    "step": {"user": {"title": "Flow Builder", "description": "Grafischer Automations-Editor per Drag & Drop. Nach der Einrichtung erscheint „Flow Builder“ in der Seitenleiste."}},
-    "abort": {"single_instance_allowed": "Flow Builder ist bereits eingerichtet."}
+    "step": {
+      "user": {
+        "title": "Flow Builder",
+        "description": "Grafischer Automations-Editor per Drag & Drop. Nach der Einrichtung erscheint „Flow Builder“ in der Seitenleiste. ⚠️ Hinweis: Dieser Code wurde mit KI erstellt („vibe coded“) und nicht von Menschen geprüft. Nutzung auf eigene Gefahr."
+      }
+    },
+    "abort": {
+      "single_instance_allowed": "Flow Builder ist bereits eingerichtet."
+    }
   }
 }

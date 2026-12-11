@@ -225,6 +225,7 @@ svg.edges path.tmp{stroke:var(--fb-accent);stroke-dasharray:6 4}
 .log summary{padding:6px 10px;cursor:pointer;font-weight:500}
 .log div{padding:3px 10px;border-top:1px solid var(--fb-line)}
 .ok-t{color:#10b981}.err-t{color:#e53935}
+.warn{background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:4px 12px;font-size:12px}
 .hintbar{position:absolute;left:50%;top:10px;transform:translateX(-50%);background:var(--fb-card);border:1px solid var(--fb-line);border-radius:20px;padding:4px 14px;font-size:12px;color:var(--fb-sub);pointer-events:none}
 @media(max-width:900px){.palette{width:64px}.pitem span.t{display:none}.inspector{width:240px}}
 `;
@@ -381,7 +382,7 @@ class FlowBuilderPanel extends HTMLElement {
         h('button', { class: 'btn', onClick: () => this._zoomBy(1 / 1.2) }, '−'),
         h('button', { class: 'btn', title: 'Alles anzeigen', onClick: () => this._fit() }, '⤢')));
     this.$inspector = h('div', { class: 'inspector' });
-    root.append(h('div', { class: 'app' }, header, h('div', { class: 'main' }, this.$palette, this.$canvas, this.$inspector)));
+    root.append(h('div', { class: 'app' }, h('div', { class: 'warn' }, '⚠️ Mit KI „vibe coded“ und nicht von Menschen geprüft – Nutzung auf eigene Gefahr. Keine sicherheitskritischen Abläufe damit bauen.'), header, h('div', { class: 'main' }, this.$palette, this.$canvas, this.$inspector)));
     this._buildPalette();
     this._bindCanvas();
   }
