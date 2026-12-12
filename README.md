@@ -28,7 +28,8 @@ Zeitsteuerung, Schleifen und allen Geräten deiner Home-Assistant-Installation.
 * **Speichern**, dann **Aktiv** anhaken. „Jetzt ausführen“ testet den Flow; die Bausteine leuchten live
   (gelb = läuft, grün = fertig, rot = Fehler) und zeigen z. B. den geprüften Sensorwert. Unten links stehen die letzten Läufe mit allen Schritten.
 * Tastatur: `Strg+Z` / `Strg+Y` rückgängig/wiederholen, `Strg+C` / `Strg+V` kopieren/einfügen, `Entf` löscht.
-* **Export/Import** der Flows als JSON-Datei (Symbole oben) zum Teilen und als Sicherung.
+* **Export/Import** der Flows zum Teilen und als Sicherung. Dateityp: **`.json`** (UTF-8, Format `flowbuilder`). Der Import-Dialog nimmt eine Datei (auch per Drag & Drop) oder eingefügten JSON-Text an, auch eine KI-Antwort im ```json-Block.
+* **Flows von einer KI schreiben lassen:** Im Import-Dialog „KI-Prompt kopieren“ wählen und in den KI-Chat einfügen – der Prompt beschreibt Format, Regeln und alle Bausteine. Das Ergebnis wird beim Import geprüft (unbekannte Bausteine, ungültige Ausgänge/Verbindungen werden verständlich gemeldet) und kommt **deaktiviert** in den Editor. Geräte prüfen, dann speichern.
 * Jeder Flow erscheint als Schalter `switch.flow_<name>` – damit lässt er sich in Dashboards und normalen Automationen an-/ausschalten.
 
 ### Bausteine

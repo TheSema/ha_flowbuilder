@@ -1,6 +1,6 @@
 /* Flow Builder – grafischer Drag-&-Drop-Editor (ohne Build-Schritt, reines Web Component) */
 
-const FRONTEND_VERSION = '0.5.0';
+const FRONTEND_VERSION = '0.5.1';
 
 const h = (tag, attrs = {}, ...kids) => {
   const el = document.createElement(tag);
@@ -349,6 +349,12 @@ svg.edges path.tmp{stroke:var(--fb-accent);stroke-dasharray:6 4}
 .day.on{background:var(--fb-accent);color:#fff;border-color:var(--fb-accent)}
 .case{border:1px solid var(--fb-line);border-radius:8px;padding:8px;margin-bottom:8px;background:var(--fb-bg)}
 .case .row{display:flex;gap:6px;margin-bottom:6px}
+.overlay{position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:50;display:flex;align-items:center;justify-content:center}
+.dialog{background:var(--card-background-color,#fff);color:var(--primary-text-color,#222);border-radius:12px;padding:20px;width:min(560px,92vw);max-height:90vh;overflow:auto;display:flex;flex-direction:column;gap:10px}
+.dialog h2{margin:0}.dialog p{margin:0}.dialog .row{display:flex;gap:8px;align-items:center}
+.imp-drop{border:2px dashed var(--divider-color,#bbb);border-radius:10px;padding:18px;text-align:center;cursor:pointer;display:flex;gap:8px;align-items:center;justify-content:center}
+.imp-drop.over{border-color:var(--primary-color,#03a9f4);background:rgba(3,169,244,.08)}
+.imp-text{width:100%;box-sizing:border-box;font-family:monospace;font-size:12px}
 .bad{border-color:#e53935!important}
 .empty{color:var(--fb-sub);text-align:center;margin-top:40px;font-size:14px}
 .zoom{position:absolute;right:12px;bottom:12px;display:flex;flex-direction:column;gap:4px}
@@ -554,7 +560,7 @@ class FlowBuilderPanel extends HTMLElement {
       h('h1', {}, 'Flow Builder'), this.$ver, this.$select, this.$name,
       h('label', { class: 'switch' }, this.$enabled, 'Aktiv'), this.$undo, this.$redo, this.$tpl,
       h('button', { class: 'btn', title: 'Flow als Datei exportieren', onClick: () => this._export() }, h('ha-icon', { icon: 'mdi:export' })),
-      h('button', { class: 'btn', title: 'Flow aus Datei importieren', onClick: () => this.$file.click() }, h('ha-icon', { icon: 'mdi:import' })), this.$file,
+      h('button', { class: 'btn imp', title: 'Flow importieren – Dateityp: .json (Format „flowbuilder“). Klicken für Details und KI-Prompt', onClick: () => this._importDialog() }, h('ha-icon', { icon: 'mdi:import' }), 'Import (.json)'), this.$file,
       h('span', { class: 'sp' }), this.$status,
       h('button', { class: 'btn', onClick: () => this._run() }, h('ha-icon', { icon: 'mdi:play' }), 'Jetzt ausführen'),
       h('button', { class: 'btn primary', onClick: () => this._save() }, h('ha-icon', { icon: 'mdi:content-save' }), 'Speichern'),
@@ -967,22 +973,96 @@ class FlowBuilderPanel extends HTMLElement {
     this.shadowRoot.append(a); a.click(); a.remove();
   }
   async _import(file, input) {
-    input.value = '';
+    if (input) input.value = '';
     if (!file) return;
+    if (!/\.json$/i.test(file.name) && file.type !== 'application/json') {
+      return alert('Falscher Dateityp: „' + file.name + '“.\nDer Import erwartet eine .json-Datei (Text im JSON-Format, UTF-8).');
+    }
+    this._importText(await file.text());
+  }
+  /* Prüft und lädt einen Flow aus JSON-Text. Gibt true zurück, wenn importiert wurde. */
+  _importText(text) {
     try {
-      const d = JSON.parse(await file.text());
-      if (!Array.isArray(d.nodes) || !Array.isArray(d.edges || [])) throw new Error('Keine gültige Flow-Datei');
+      // KI-Antworten stehen oft in einem ```json … ```-Block
+      const fence = /```(?:json)?\s*([\s\S]*?)```/i.exec(text);
+      const d = JSON.parse((fence ? fence[1] : text).replace(/^﻿/, '').trim());
+      if (!d || typeof d !== 'object' || !Array.isArray(d.nodes)) throw new Error('Keine gültige Flow-Datei: das Feld „nodes“ (Liste) fehlt');
+      if (d.edges != null && !Array.isArray(d.edges)) throw new Error('„edges“ muss eine Liste sein');
+      const problems = [];
+      const ids = new Set();
       for (const n of d.nodes) {
+        if (!n || typeof n !== 'object') throw new Error('Ein Eintrag in „nodes“ ist kein Objekt');
         if (!NODE_TYPES[n.type] || NODE_TYPES[n.type].alias) throw new Error('Unbekannter Baustein: ' + n.type);
-        n.id = String(n.id || uid()); n.x = Number(n.x) || 0; n.y = Number(n.y) || 0;
+        n.id = String(n.id || uid());
+        if (ids.has(n.id)) throw new Error('Doppelte Baustein-ID: ' + n.id);
+        ids.add(n.id);
+        n.x = Number(n.x) || 0; n.y = Number(n.y) || 0;
         migrateLoop(n);
-        n.config = { ...NODE_TYPES[n.type].defaults(), ...(n.config || {}) };
+        n.config = { ...NODE_TYPES[n.type].defaults(), ...((n.config && typeof n.config === 'object') ? n.config : {}) };
       }
-      if (!this._confirmDiscard()) return;
-      this.flow = { id: null, name: String(d.name || 'Import'), enabled: false, nodes: d.nodes, edges: d.edges || [] };
+      const byId = Object.fromEntries(d.nodes.map((n) => [n.id, n]));
+      const edges = (d.edges || []).map((e) => ({ id: String(e.id || uid()), from: String(e.from), fromPort: String(e.fromPort || 'out'), to: String(e.to) }));
+      for (const e of edges) {
+        if (!byId[e.from] || !byId[e.to]) { problems.push(`Verbindung ${e.from} → ${e.to}: Baustein existiert nicht`); continue; }
+        if (!portsOf(byId[e.from]).some((pt) => pt.id === e.fromPort)) {
+          problems.push(`Verbindung ${e.from} → ${e.to}: Ausgang „${e.fromPort}“ gibt es bei „${NODE_TYPES[byId[e.from].type].label}“ nicht (möglich: ${portsOf(byId[e.from]).map((pt) => pt.id).join(', ') || 'keine'})`);
+        }
+      }
+      if (problems.length) throw new Error(problems.slice(0, 6).join('\n') + (problems.length > 6 ? `\n… und ${problems.length - 6} weitere` : ''));
+      if (!this._confirmDiscard()) return false;
+      this.flow = { id: null, name: String(d.name || 'Import'), enabled: false, nodes: d.nodes, edges };
       this.sel = null; this._afterFlowChange(); this._fit();
-      this.dirty = true; this._status('Importiert – prüfen und speichern');
-    } catch (e) { alert('Import fehlgeschlagen: ' + e.message); }
+      this.dirty = true; this._status('Importiert – Geräte prüfen und speichern');
+      return true;
+    } catch (e) {
+      alert('Import fehlgeschlagen: ' + (e instanceof SyntaxError ? 'Das ist kein gültiges JSON (' + e.message + ')' : e.message));
+      return false;
+    }
+  }
+  /* Beschreibung des Formats für KI-Assistenten – wird aus den Bausteinen erzeugt */
+  _aiPrompt() {
+    const lines = Object.entries(NODE_TYPES).filter(([, d]) => !d.alias).map(([t, d]) => {
+      const c = d.defaults();
+      return `- "${t}" (${d.label}): ${d.desc || ''}\n  config-Standard: ${JSON.stringify(c)}\n  Ausgänge (fromPort): ${(d.ports ? d.ports(c) : [{ id: 'out' }]).map((x) => x.id).join(', ') || 'keine (Sackgasse)'}`;
+    });
+    return `Erzeuge einen Ablauf für die Home-Assistant-Integration „Flow Builder“ als JSON-Datei (Dateiendung .json, UTF-8, nur das JSON ausgeben).
+
+Format:
+{"format":"flowbuilder","version":1,"name":"Name des Ablaufs",
+ "nodes":[{"id":"a","type":"trigger_state","x":40,"y":40,"config":{…}}],
+ "edges":[{"from":"a","fromPort":"out","to":"b"}]}
+
+Regeln:
+- Jeder Ablauf beginnt mit einem Auslöser (type beginnt mit "trigger_"). Auslöser haben keinen Eingang.
+- "id" ist je Baustein eindeutig. "x"/"y" sind Positionen auf der Fläche (Abstand ca. 300 px nach rechts, 150 px nach unten).
+- Eine Verbindung geht von einem Ausgang ("fromPort") eines Bausteins zum Eingang des Bausteins "to". Mehrere Verbindungen vom selben Ausgang laufen parallel.
+- "config" muss nur die Felder enthalten, die vom Standard abweichen.
+- Beim Baustein "split" (Splitter) und "loop_until" (Schleife) hängen die Ausgänge von der config ab: jeder Eintrag in config.cases bzw. config.conditions hat eine "id", und genau diese id ist der Ausgang (fromPort). "split" hat zusätzlich "else", "loop_until" zusätzlich "each" und "done".
+- Geräte werden als entity_id angegeben (z. B. "light.wohnzimmer"). Texte dürfen Home-Assistant-Vorlagen enthalten, z. B. {{ states('sensor.temp') }}.
+
+Verfügbare Bausteine:
+${lines.join('\n')}`;
+  }
+  _importDialog() {
+    const close = () => ov.remove();
+    const ta = h('textarea', { class: 'imp-text', rows: 6, placeholder: 'Oder JSON-Text hier einfügen (z. B. die Antwort der KI) …', spellcheck: 'false' });
+    const msg = h('div', { class: 'hint' });
+    const doText = () => { if (!ta.value.trim()) { msg.textContent = 'Bitte erst JSON einfügen oder eine Datei wählen.'; return; } if (this._importText(ta.value) !== false) close(); };
+    const pick = h('input', { type: 'file', accept: '.json,application/json', style: 'display:none', onChange: async (e) => { const f = e.target.files[0]; e.target.value = ''; if (!f) return; if (!/\.json$/i.test(f.name) && f.type !== 'application/json') { msg.textContent = `„${f.name}“ ist keine .json-Datei.`; return; } if (this._importText(await f.text())) close(); } });
+    const drop = h('div', { class: 'imp-drop', onClick: () => pick.click() }, h('ha-icon', { icon: 'mdi:file-upload-outline' }), h('b', {}, '.json-Datei hierher ziehen oder klicken'));
+    drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
+    drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+    drop.addEventListener('drop', async (e) => { e.preventDefault(); drop.classList.remove('over'); const f = e.dataTransfer.files[0]; if (!f) return; if (!/\.json$/i.test(f.name)) { msg.textContent = `„${f.name}“ ist keine .json-Datei.`; return; } if (this._importText(await f.text())) close(); });
+    const copy = h('button', { class: 'btn', onClick: async () => { try { await navigator.clipboard.writeText(this._aiPrompt()); msg.textContent = 'Prompt kopiert – in den KI-Chat einfügen und deinen Wunsch dazuschreiben.'; } catch { ta.value = this._aiPrompt(); msg.textContent = 'Kopieren nicht möglich – der Prompt steht im Textfeld.'; } } }, h('ha-icon', { icon: 'mdi:robot-outline' }), 'KI-Prompt kopieren');
+    const ov = h('div', { class: 'overlay', onClick: (e) => { if (e.target === ov) close(); } },
+      h('div', { class: 'dialog' },
+        h('h2', {}, 'Flow importieren'),
+        h('p', {}, 'Dateityp: ', h('b', {}, '.json'), ' (Textdatei im JSON-Format, UTF-8) mit dem Format „flowbuilder“ – so wie ihn „Exportieren“ erzeugt oder eine KI ihn schreibt.'),
+        drop, pick, ta,
+        h('p', { class: 'hint' }, 'Eine KI kennt das Format nicht von selbst: Mit „KI-Prompt kopieren“ bekommt sie alle Bausteine und Regeln. Importierte Abläufe sind zunächst ', h('b', {}, 'deaktiviert'), ' und müssen geprüft, mit echten Geräten verknüpft und gespeichert werden.'),
+        msg,
+        h('div', { class: 'row' }, copy, h('span', { class: 'sp' }), h('button', { class: 'btn', onClick: close }, 'Abbrechen'), h('button', { class: 'btn primary', onClick: doText }, 'Text importieren'))));
+    this.shadowRoot.append(ov);
   }
 
   /* ---------------- Inspector ---------------- */

@@ -177,7 +177,7 @@ const assert = require('assert');
   assert.equal(await toSel.count() === 0 || !(await toSel.isVisible().catch(() => false)), true, 'mit Attribut: Textfeld statt Zustandsliste');
 
   // 0) Versionsanzeige (Editor und Integration gleich) und Warnung bei Abweichung
-  assert.match(await click('header .ver').innerText(), /^v0\.5\.0$/, 'Version sichtbar');
+  assert.match(await click('header .ver').innerText(), /^v0\.5\.1$/, 'Version sichtbar');
   const p2 = await b.newPage();
   await p2.goto('file://' + path.join(__dirname, 'page.html') + '?backend=0.9.9');
   await p2.waitForTimeout(300);
@@ -243,6 +243,25 @@ const assert = require('assert');
   assert.deepEqual(migrated.conditions.map((k) => k.type), ['retrigger', 'state', 'timeout']);
   assert.equal(migrated.conditions[1].entity, 'light.wz');
   assert.deepEqual(await nodes.first().locator('[data-port]').evaluateAll((e) => e.map((x) => x.dataset.port)), ['each', 'retrigger', 'state', 'timeout', 'done'], 'alte Ausgänge behalten ihre IDs');
+
+  // 14) Import-Dialog: Dateityp-Hinweis, KI-Antwort im Codeblock, Fehlermeldungen, KI-Prompt
+  assert.match(await click('header .imp').innerText(), /\.json/, 'Import-Button nennt den Dateityp');
+  await click('header .imp').click();
+  assert.match(await click('.dialog').innerText(), /Dateityp:\s*\.json/, 'Dialog nennt den Dateityp');
+  const alerts = [];
+  p.on('dialog', (d) => alerts.push(d.message()));
+  const ta = click('.dialog textarea');
+  await ta.fill('```json\n' + JSON.stringify({ name: 'Von KI', nodes: [{ id: 't', type: 'trigger_manual' }, { id: 'e', type: 'end' }], edges: [{ from: 't', fromPort: 'nope', to: 'e' }] }) + '\n```');
+  await click('.dialog button.primary').click();
+  await p.waitForTimeout(100);
+  assert.match(alerts.pop() || '', /Ausgang „nope“/, 'ungültiger Ausgang wird erklärt');
+  await ta.fill('{"nodes":[{"id":"t","type":"trigger_manual"},{"id":"e","type":"end"}],"edges":[{"from":"t","to":"e"}],"name":"Von KI"}');
+  await click('.dialog button.primary').click();
+  await p.waitForTimeout(200);
+  assert.equal(await click('.dialog').count(), 0, 'Dialog schließt nach Import');
+  assert.equal(await nodes.count(), 2, 'KI-Flow importiert (Standard-Ausgang out)');
+  const prompt = await p.evaluate(() => document.querySelector('flowbuilder-panel')._aiPrompt());
+  assert.ok(/"loop_until"/.test(prompt) && /"end"/.test(prompt) && /fromPort/.test(prompt) && !/"on" \(/.test(prompt), 'KI-Prompt listet die Bausteine');
 
   await p.screenshot({ path: process.env.SHOT || path.join(require('os').tmpdir(), 'fb-ui.png') });
 
