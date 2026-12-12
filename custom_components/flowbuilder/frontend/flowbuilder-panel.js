@@ -1,6 +1,6 @@
 /* Flow Builder – grafischer Drag-&-Drop-Editor (ohne Build-Schritt, reines Web Component) */
 
-const FRONTEND_VERSION = '0.4.0';
+const FRONTEND_VERSION = '0.5.0';
 
 const h = (tag, attrs = {}, ...kids) => {
   const el = document.createElement(tag);
@@ -192,6 +192,17 @@ const NODE_TYPES = {
     defaults: () => ({ service: 'persistent_notification.create', title: '', message: 'Hallo!' }),
     summary: (c) => c.message || '…',
     form: (u, c) => [u.notifyService('Ziel', c, 'service'), u.text('Titel (optional)', c, 'title'), u.textarea('Nachricht', c, 'message', { hint: 'Vorlagen möglich: {{ trigger.to_state.state }}' })],
+  },
+  end: {
+    cat: 'action', label: 'Ende', icon: 'mdi:stop-circle-outline', color: '#6b7280',
+    desc: 'Sackgasse: beendet diesen Pfad – oder den ganzen Lauf',
+    defaults: () => ({ scope: 'branch', reason: '' }),
+    ports: () => [],
+    summary: (c) => (c.scope === 'flow' ? 'ganzen Lauf beenden' : 'Pfad endet hier') + (c.reason ? `: ${c.reason}` : ''),
+    form: (u, c) => [
+      u.select('Was beenden?', c, 'scope', [['branch', 'Nur diesen Pfad'], ['flow', 'Gesamten Lauf (auch parallele Pfade und Schleifen)']]),
+      u.textarea('Grund (optional, Vorlage möglich)', c, 'reason', { hint: 'Erscheint im Protokoll, z. B. „Niemand zu Hause“' }),
+    ],
   },
 };
 // Aliase (Palette-Einträge, die auf einen echten Typ zeigen)

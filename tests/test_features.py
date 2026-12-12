@@ -421,3 +421,72 @@ async def test_old_loop_config_still_works(hass, manager):
     manager.async_run_flow(next(iter(manager.flows.values())))
     await settle(hass)
     assert msgs(calls) == ["fertig"]
+
+
+# ---- Ende (Sackgasse) -------------------------------------------------------
+async def test_end_branch_is_dead_end(hass, manager):
+    calls = async_mock_service(hass, "notify", "test")
+    await manager.async_save_flow(
+        flow([node("t", "trigger_manual"), node("e", "end", scope="branch", reason="nichts zu tun"),
+              notify("n", "weiter"), notify("never", "nie")],
+             [edge("t", "e"), edge("t", "n")], enabled=False)
+    )
+    manager.async_run_flow(next(iter(manager.flows.values())))
+    await settle(hass)
+    assert msgs(calls) == ["weiter"]  # anderer Pfad läuft unbeeinträchtigt
+    run = manager.runs[0]
+    assert run["status"] == "ok"
+    assert any(s["type"] == "end" and s["msg"] == "Pfad beendet: nichts zu tun" for s in run["steps"])
+
+
+async def test_end_flow_stops_parallel_branches(hass, manager):
+    calls = async_mock_service(hass, "notify", "test")
+    await manager.async_save_flow(
+        flow([node("t", "trigger_manual"),
+              node("d", "delay", amount=10, unit="minutes"), notify("late", "spät"),
+              notify("early", "früh"), node("e", "end", scope="flow", reason="Abbruch {{ 1 + 1 }}"),
+              notify("after", "nach Ende")],
+             [edge("t", "d"), edge("d", "late"), edge("t", "early"), edge("early", "e"), edge("e", "after")],
+             enabled=False)
+    )
+    manager.async_run_flow(next(iter(manager.flows.values())))
+    await settle(hass)
+    assert msgs(calls) == ["früh"]
+    assert not manager.pending                      # die Pause des anderen Pfads ist abgebrochen und nicht vorgemerkt
+    run = manager.runs[0]
+    assert run["status"] == "ok"
+    assert run["steps"][-1]["msg"] == "Lauf beendet: Abbruch 2"
+    assert not manager._tasks.get(next(iter(manager.flows)), set())  # nichts läuft mehr
+    await settle(hass)
+    assert msgs(calls) == ["früh"]
+
+
+async def test_end_flow_inside_loop_body_ends_whole_run(hass, manager, freezer):
+    calls = async_mock_service(hass, "notify", "test")
+    await manager.async_save_flow(
+        flow([node("t", "trigger_manual"),
+              node("l", "loop_until", interval_seconds=5, conditions=[{"id": "m", "type": "max", "count": 100}]),
+              notify("tick", "tick"), node("e", "end", scope="flow"), notify("fin", "fertig")],
+             [edge("t", "l"), edge("l", "tick", "each"), edge("tick", "e"), edge("l", "fin", "done")],
+             enabled=False)
+    )
+    manager.async_run_flow(next(iter(manager.flows.values())))
+    await settle(hass)
+    await advance(hass, freezer, 20)
+    assert msgs(calls) == ["tick"]                  # genau ein Durchlauf, keine „Danach“-Aktion
+    assert manager.runs[0]["status"] == "ok"
+
+
+async def test_end_after_cancel_by_save_still_reports_cancel(hass, manager):
+    """Ein von außen abgebrochener Lauf (Speichern) bleibt „cancelled“, auch wenn der Flow Ende-Bausteine enthält."""
+    await manager.async_save_flow(
+        flow([node("t", "trigger_manual"), node("d", "delay", amount=5, unit="minutes"), node("e", "end", scope="flow")],
+             [edge("t", "d"), edge("d", "e")], enabled=False)
+    )
+    f = next(iter(manager.flows.values()))
+    manager.async_run_flow(f)
+    await settle(hass)
+    await manager.async_save_flow(dict(f))
+    await settle(hass)
+    assert manager.runs[0]["status"] == "cancelled"
+    assert not manager.pending

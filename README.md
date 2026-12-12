@@ -46,7 +46,8 @@ Zeitsteuerung, Schleifen und allen Geräten deiner Home-Assistant-Installation.
 | | Wiederholen | feste Anzahl oder „für jeden Eintrag“ (`{{ item }}`, `{{ repeat_index }}`) |
 | | **Schleife bis …** | wiederholt „Jeder Durchlauf“, bis eine Bedingung eintritt: **Auslöser erneut**, Gerät erreicht Zustand, Vorlage wird wahr, Zeitlimit oder Höchstzahl. **Jede Bedingung hat einen eigenen, benennbaren Ausgang** (z. B. „Auslöser erneut“ → nichts, „Bewegung“ → Alarm); „Danach (immer)“ läuft bei jedem Ende |
 | | Variable setzen | Wert für nachfolgende Schritte merken |
-| Aktionen | Einschalten / Ausschalten / Umschalten / Gerät steuern | beliebiger HA-Dienst auf Geräte, **Bereiche** oder **Labels**; Zeitlimit einstellbar |
+| Aktionen | **Ende** | Sackgasse ohne Ausgang: beendet nur den Pfad oder – je nach Einstellung – den gesamten Lauf inkl. paralleler Pfade und Schleifen; optionaler Grund im Protokoll |
+| | Einschalten / Ausschalten / Umschalten / Gerät steuern | beliebiger HA-Dienst auf Geräte, **Bereiche** oder **Labels**; Zeitlimit einstellbar |
 | | Benachrichtigung | `notify.*` oder Hinweis in HA |
 
 Texte und Dienstdaten unterstützen **Templates**, z. B. `Temperatur: {{ trigger.to_state.state }} °C`.

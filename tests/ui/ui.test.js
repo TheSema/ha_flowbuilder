@@ -177,7 +177,7 @@ const assert = require('assert');
   assert.equal(await toSel.count() === 0 || !(await toSel.isVisible().catch(() => false)), true, 'mit Attribut: Textfeld statt Zustandsliste');
 
   // 0) Versionsanzeige (Editor und Integration gleich) und Warnung bei Abweichung
-  assert.match(await click('header .ver').innerText(), /^v0\.4\.0$/, 'Version sichtbar');
+  assert.match(await click('header .ver').innerText(), /^v0\.5\.0$/, 'Version sichtbar');
   const p2 = await b.newPage();
   await p2.goto('file://' + path.join(__dirname, 'page.html') + '?backend=0.9.9');
   await p2.waitForTimeout(300);
@@ -226,6 +226,13 @@ const assert = require('assert');
   await click('.inspector .case').nth(0).locator('button.danger').click();
   assert.deepEqual(await portIds(), ['each', 'done']);
   assert.match(await loop.locator('.badge').getAttribute('title'), /endlos/, 'Hinweis: keine Abbruchbedingung');
+
+  // 13) Ende: Sackgasse ohne Ausgang
+  await drop('Ende', 300, 560);
+  const endNode = nodes.last();
+  assert.equal(await endNode.locator('[data-port]').count(), 0, 'Ende hat keinen Ausgang');
+  const endIdx = (await p.evaluate(() => document.querySelector('flowbuilder-panel').flow.nodes.length)) - 1;
+  assert.equal((await cfgOf(endIdx)).scope, 'branch', 'Standard: nur diesen Pfad beenden');
 
   // 13) Alte Schleife (v0.3.0) wird beim Import automatisch umgewandelt
   const legacy = path.join(require('os').tmpdir(), 'fb-legacy.json');

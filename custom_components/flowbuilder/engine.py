@@ -143,7 +143,9 @@ class _Run:
         self.steps = 0
         self.failed = False
         self.joined: set[str] = set()
-        self.interrupting = False  # True, solange eine Schleife ihren Durchlauf abbricht
+        self.interrupting = False  # True, solange gezielt abgebrochen wird (Schleife/Ende)
+        self.ended = False  # „Ende“-Baustein hat den ganzen Lauf beendet
+        self.main: asyncio.Future | None = None
 
 
 # --------------------------------------------------------------------------
@@ -526,11 +528,19 @@ class FlowManager:
         if announce:
             self._emit(fid, start, "done", ports=["out"])
         try:
-            await self._follow(run, start, ["out"], variables)
+            run.main = asyncio.get_running_loop().create_task(
+                self._follow(run, start, ["out"], variables), eager_start=True
+            )
+            await run.main
             record["status"] = "error" if run.failed else "ok"
         except asyncio.CancelledError:
-            record["status"] = "cancelled"
-            raise
+            if run.ended:  # „Ende“-Baustein hat den ganzen Lauf beendet – das ist kein Abbruch von außen
+                record["status"] = "error" if run.failed else "ok"
+            else:
+                record["status"] = "cancelled"
+                if run.main is not None and not run.main.done():
+                    run.main.cancel()
+                raise
         except Exception as err:  # noqa: BLE001
             _LOGGER.exception("Flow %s abgebrochen", flow["name"])
             record["status"] = "error"
@@ -646,6 +656,22 @@ class FlowManager:
 
         if ntype in TRIGGER_TYPES:
             return ["out"]
+
+        if ntype == "end":
+            reason = str(self._render(str(cfg.get("reason") or ""), variables) or "").strip()
+            whole = cfg.get("scope") == "flow"
+            info = ("Lauf beendet" if whole else "Pfad beendet") + (f": {reason}" if reason else "")
+            if not whole:
+                variables["__info"] = info
+                return []  # Sackgasse: nichts folgt
+            # Gesamten Lauf beenden: Schritt sofort festhalten, dann alle Pfade abbrechen.
+            self._emit(run.flow["id"], node["id"], "done", ports=[], info=info)
+            self._step(run, node, "ok", info)
+            run.ended = True
+            run.interrupting = True  # laufende Pausen nicht nach einem Neustart fortsetzen
+            if run.main is not None:
+                run.main.cancel()
+            raise asyncio.CancelledError
 
         if ntype == "join":
             # Nur der erste ankommende Pfad läuft weiter.
@@ -898,6 +924,8 @@ class FlowManager:
                     run, self._follow(run, nid, ["each"], loop_vars), stop,
                     bool(cfg.get("interrupt", True)),
                 )
+                if run.ended:
+                    raise asyncio.CancelledError
                 run.steps = base  # Durchläufe zählen nicht gegen den Schleifenschutz
                 iteration += 1
                 if stop.is_set():
