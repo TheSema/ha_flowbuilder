@@ -553,3 +553,13 @@ async def test_non_finite_numbers_are_ignored():
     from custom_components.flowbuilder.engine import to_float
 
     assert to_float("nan") is None and to_float("inf") is None and to_float("5") == 5.0
+
+
+async def test_unsafe_ids_are_rejected(hass, manager):
+    import pytest
+
+    with pytest.raises(ValueError):
+        await manager.async_save_flow(flow([node('a"] x[', "trigger_manual")], []))
+    ok = [node("t", "trigger_manual"), notify("n")]
+    with pytest.raises(ValueError):
+        await manager.async_save_flow(flow(ok, [edge("t", "n", port='o"]')]))

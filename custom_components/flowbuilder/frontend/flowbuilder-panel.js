@@ -583,7 +583,7 @@ class FlowBuilderPanel extends HTMLElement {
     if (d.status === 'started' || d.status === 'finished') this._dashSoon();
     if (!this.flow || d.flow_id !== this.flow.id) return;
     if (d.status === 'finished') { this._refreshRuns(); return; }
-    const el = this.$world.querySelector(`[data-id="${d.node_id}"]`);
+    const el = this.$world.querySelector(`[data-id="${CSS.escape(String(d.node_id))}"]`);
     if (!el) return;
     el.classList.remove('run', 'ok', 'err');
     el.classList.add({ start: 'run', done: 'ok', error: 'err' }[d.status]);
@@ -807,9 +807,9 @@ class FlowBuilderPanel extends HTMLElement {
       const valid = new Set(portsOf(node).map((p) => p.id));
       this.flow.edges = this.flow.edges.filter((e) => e.from !== node.id || valid.has(e.fromPort));
       this._renderNodes(); this._renderEdges();
-      const el = this.$world.querySelector(`[data-id="${node.id}"]`); if (el && this.sel && this.sel.id === node.id) el.classList.add('sel');
+      const el = this.$world.querySelector(`[data-id="${CSS.escape(String(node.id))}"]`); if (el && this.sel && this.sel.id === node.id) el.classList.add('sel');
     } else {
-      const el = this.$world.querySelector(`[data-id="${node.id}"] .nb`);
+      const el = this.$world.querySelector(`[data-id="${CSS.escape(String(node.id))}"] .nb`);
       if (el) el.textContent = typeDef(node.type).summary(node.config);
     }
   }
@@ -901,8 +901,8 @@ class FlowBuilderPanel extends HTMLElement {
     this.$edges.replaceChildren();
     const ns = 'http://www.w3.org/2000/svg';
     for (const e of this.flow.edges) {
-      const from = this.$world.querySelector(`[data-id="${e.from}"] [data-port="${e.fromPort}"]`);
-      const to = this.$world.querySelector(`[data-id="${e.to}"] .in-dot`);
+      const from = this.$world.querySelector(`[data-id="${CSS.escape(String(e.from))}"] [data-port="${CSS.escape(String(e.fromPort))}"]`);
+      const to = this.$world.querySelector(`[data-id="${CSS.escape(String(e.to))}"] .in-dot`);
       if (!from || !to) continue;
       const a = this._dotPos(from), b = this._dotPos(to);
       const d = this._curve(a.x, a.y, b.x, b.y);
@@ -1060,7 +1060,7 @@ class FlowBuilderPanel extends HTMLElement {
     this._updateIssues();
     if (!this.flow || !this.$world) return;
     for (const node of this.flow.nodes) {
-      const b = this.$world.querySelector(`[data-id="${node.id}"] .badge`); if (!b) continue;
+      const b = this.$world.querySelector(`[data-id="${CSS.escape(String(node.id))}"] .badge`); if (!b) continue;
       const issues = this._issues(node);
       b.style.display = issues.length ? 'inline-block' : 'none'; b.title = issues.join('\n');
     }
@@ -1183,6 +1183,7 @@ class FlowBuilderPanel extends HTMLElement {
         if (!n || typeof n !== 'object') throw new Error('Ein Eintrag in „nodes“ ist kein Objekt');
         if (!NODE_TYPES[n.type] || NODE_TYPES[n.type].alias) throw new Error('Unbekannter Baustein: ' + n.type);
         n.id = String(n.id || uid());
+        if (!/^[A-Za-z0-9_.:-]{1,64}$/.test(n.id)) throw new Error('Ungültige Baustein-ID (erlaubt: Buchstaben, Ziffern, _ . : -): ' + n.id.slice(0, 40));
         if (ids.has(n.id)) throw new Error('Doppelte Baustein-ID: ' + n.id);
         ids.add(n.id);
         n.x = Number(n.x) || 0; n.y = Number(n.y) || 0;
@@ -1192,6 +1193,7 @@ class FlowBuilderPanel extends HTMLElement {
       const byId = Object.fromEntries(d.nodes.map((n) => [n.id, n]));
       const edges = (d.edges || []).map((e) => ({ id: String(e.id || uid()), from: String(e.from), fromPort: String(e.fromPort || 'out'), to: String(e.to) }));
       for (const e of edges) {
+        if (!/^[A-Za-z0-9_.:-]{1,64}$/.test(e.fromPort)) throw new Error('Ungültiger Ausgangsname: ' + e.fromPort.slice(0, 40));
         if (!byId[e.from] || !byId[e.to]) { problems.push(`Verbindung ${e.from} → ${e.to}: Baustein existiert nicht`); continue; }
         if (!portsOf(byId[e.from]).some((pt) => pt.id === e.fromPort)) {
           problems.push(`Verbindung ${e.from} → ${e.to}: Ausgang „${e.fromPort}“ gibt es bei „${NODE_TYPES[byId[e.from].type].label}“ nicht (möglich: ${portsOf(byId[e.from]).map((pt) => pt.id).join(', ') || 'keine'})`);
