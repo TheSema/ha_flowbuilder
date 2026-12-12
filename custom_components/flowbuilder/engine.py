@@ -10,6 +10,7 @@ from datetime import time as dtime, timedelta
 import json
 import logging
 import math
+import re
 import time
 from typing import Any
 import uuid
@@ -48,6 +49,8 @@ from .const import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+SAFE_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
 
 UNIT_SECONDS = {"seconds": 1, "minutes": 60, "hours": 3600}
 
@@ -251,6 +254,8 @@ class FlowManager:
                 raise ValueError(f"Unbekannter Knotentyp: {ntype}")
             if not nid or nid in seen:
                 raise ValueError("Knoten-IDs müssen eindeutig sein")
+            if not SAFE_ID.match(nid):
+                raise ValueError("Knoten-ID enthält unzulässige Zeichen")
             seen.add(nid)
             cfg = raw.get("config") or {}
             if not isinstance(cfg, dict):
@@ -276,6 +281,8 @@ class FlowManager:
             key = (raw.get("from"), raw.get("fromPort", "out"), raw.get("to"))
             if key[0] not in seen or key[2] not in seen or key[0] == key[2]:
                 continue
+            if not SAFE_ID.match(str(key[1])):
+                raise ValueError("Ausgangsname enthält unzulässige Zeichen")
             if key in edge_keys:
                 continue
             edge_keys.add(key)
