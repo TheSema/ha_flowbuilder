@@ -511,10 +511,17 @@ async def test_overview_shows_running_and_last(hass, manager, freezer):
     await settle(hass)
     ov = manager.async_overview()
     assert len(ov[0]["running"]) == 1
+    assert ov[0]["running"][0]["nodes"] == ["d"]  # Pause läuft gerade
+    run_id = ov[0]["running"][0]["id"]
     assert any(e.data["status"] == "started" for e in events)
+    assert any(
+        e.data["status"] == "start" and e.data["node_id"] == "d" and e.data["run"] == run_id
+        for e in events
+    )
     await advance(hass, freezer, 11)
     ov = manager.async_overview()
     assert ov[0]["running"] == [] and ov[0]["last"]["status"] == "ok"
+    assert manager._live == {}
 
 
 # ---- Sicherheit -----------------------------------------------------------

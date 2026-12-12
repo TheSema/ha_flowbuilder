@@ -1,6 +1,6 @@
 /* Flow Builder – grafischer Drag-&-Drop-Editor (ohne Build-Schritt, reines Web Component) */
 
-const FRONTEND_VERSION = '0.7.1';
+const FRONTEND_VERSION = '0.8.0';
 
 const h = (tag, attrs = {}, ...kids) => {
   const el = document.createElement(tag);
@@ -334,7 +334,11 @@ svg.edges path.sel{stroke:var(--fb-accent);stroke-width:3.5}
 svg.edges path.tmp{stroke:var(--fb-accent);stroke-dasharray:6 4}
 .node{position:absolute;width:230px;background:var(--fb-card);border:2px solid var(--fb-line);border-radius:12px;box-shadow:0 2px 6px rgba(0,0,0,.12);user-select:none}
 .node.sel{border-color:var(--fb-accent)}
-.node.run{box-shadow:0 0 0 4px rgba(245,158,11,.5)}
+.node.run{border-color:#f59e0b;box-shadow:0 0 0 4px rgba(245,158,11,.5);animation:fbnode 1.3s ease-out infinite}
+@keyframes fbnode{0%{box-shadow:0 0 0 0 rgba(245,158,11,.7)}70%{box-shadow:0 0 0 14px rgba(245,158,11,0)}100%{box-shadow:0 0 0 0 rgba(245,158,11,0)}}
+svg.edges path.live{stroke:#f59e0b;stroke-width:3.5;stroke-dasharray:7 7;animation:fbflow .45s linear infinite}
+@keyframes fbflow{to{stroke-dashoffset:-14}}
+@media (prefers-reduced-motion:reduce){.node.run{animation:none}svg.edges path.live{animation:none}}
 .node.ok{box-shadow:0 0 0 4px rgba(16,185,129,.55)}
 .node.err{box-shadow:0 0 0 4px rgba(229,57,53,.6)}
 .nh{display:flex;align-items:center;gap:8px;padding:8px 10px;color:#fff;border-radius:9px 9px 0 0;cursor:move;font-weight:500;font-size:14px}
@@ -516,16 +520,17 @@ class FlowBuilderPanel extends HTMLElement {
   _newFlow() {
     if (!this._confirmDiscard()) return;
     this.flow = { id: null, name: 'Neuer Flow', enabled: false, nodes: [], edges: [] };
-    this.sel = null; this.dirty = false;
+    this.sel = null; this.dirty = false; this._live = new Map();
     this._afterFlowChange();
   }
   _openFlow(id) {
     if (!this._confirmDiscard()) { this._renderFlowSelect(); return; }
     this.flow = JSON.parse(JSON.stringify(this.flows.find((f) => f.id === id)));
     this.flow.nodes.forEach(migrateLoop);
-    this.sel = null; this.dirty = false;
+    this.sel = null; this.dirty = false; this._live = new Map();
     this._afterFlowChange();
     this._fit();
+    this._seedLive();
   }
   _confirmDiscard() { return !this.dirty || confirm('Ungespeicherte Änderungen verwerfen?'); }
   _afterFlowChange() {
@@ -582,16 +587,68 @@ class FlowBuilderPanel extends HTMLElement {
   _onEvent(d) {
     if (d.status === 'started' || d.status === 'finished') this._dashSoon();
     if (!this.flow || d.flow_id !== this.flow.id) return;
-    if (d.status === 'finished') { this._refreshRuns(); return; }
-    const el = this.$world.querySelector(`[data-id="${CSS.escape(String(d.node_id))}"]`);
+    if (d.status === 'finished') { this._clearLive(d.run); this._refreshRuns(); return; }
+    if (d.status === 'start') {
+      const cur = this._nodeElById(d.node_id); const ni0 = cur && cur.querySelector('.ni'); if (ni0) ni0.textContent = '';
+      this._setLive(d.node_id, d.run, true); return;
+    }
+    this._setLive(d.node_id, d.run, false);
+    const el = this._nodeElById(d.node_id);
     if (!el) return;
-    el.classList.remove('run', 'ok', 'err');
-    el.classList.add({ start: 'run', done: 'ok', error: 'err' }[d.status]);
+    el.classList.remove('ok', 'err');
+    el.classList.add(d.status === 'done' ? 'ok' : 'err');
     const ni = el.querySelector('.ni');
-    if (ni) ni.textContent = d.status === 'done' ? (d.info || '') : d.status === 'error' ? '⚠ ' + d.message : '';
+    if (ni) ni.textContent = d.status === 'done' ? (d.info || '') : '⚠ ' + d.message;
     clearTimeout(el._t);
-    el._t = setTimeout(() => el.classList.remove('run', 'ok', 'err'), d.status === 'start' ? 60000 : 2500);
+    el._t = setTimeout(() => el.classList.remove('ok', 'err'), 2500);
+    if (d.status === 'done') this._flashEdges(d.node_id, d.ports || []);
     if (d.status === 'error') this._status('Fehler: ' + d.message);
+  }
+  /* Laufende Bausteine pulsieren, bis sie fertig sind (auch bei langen Pausen und Schleifen). */
+  _nodeElById(id) {
+    for (const el of this.$world.querySelectorAll('.node')) if (el.dataset.id === String(id)) return el;
+    return null;
+  }
+  _setLive(nodeId, runId, on) {
+    if (!this._live) this._live = new Map();
+    const key = String(nodeId); const set = this._live.get(key) || new Set();
+    if (on) set.add(String(runId)); else set.delete(String(runId));
+    if (set.size) this._live.set(key, set); else this._live.delete(key);
+    this._paintLive();
+  }
+  _clearLive(runId) {
+    if (!this._live) return;
+    for (const [k, set] of [...this._live]) { set.delete(String(runId)); if (!set.size) this._live.delete(k); }
+    this._paintLive();
+  }
+  _paintLive() {
+    for (const el of this.$world.querySelectorAll('.node')) el.classList.toggle('run', !!(this._live && this._live.has(el.dataset.id)));
+  }
+  _flashEdges(nodeId, ports) {
+    if (!this._edgeLive) this._edgeLive = new Map();
+    for (const e of this.flow.edges) {
+      if (e.from !== nodeId || !ports.includes(e.fromPort)) continue;
+      clearTimeout(this._edgeLive.get(e.id));
+      this._edgeLive.set(e.id, setTimeout(() => { this._edgeLive.delete(e.id); this._paintEdges(); }, 1200));
+    }
+    this._paintEdges();
+  }
+  _paintEdges() {
+    for (const p of this.$edges.querySelectorAll('path[data-eid]')) p.classList.toggle('live', !!(this._edgeLive && this._edgeLive.has(p.dataset.eid)));
+  }
+  /* Beim Öffnen eines Flows den Zustand bereits laufender Läufe übernehmen. */
+  async _seedLive() {
+    this._live = new Map();
+    if (!this.flow || !this.flow.id) { this._paintLive(); return; }
+    const id = this.flow.id;
+    try {
+      const ov = await this._hass.callWS({ type: 'flowbuilder/overview' });
+      if (!this.flow || this.flow.id !== id) return;
+      for (const run of (ov.find((o) => o.flow_id === id) || { running: [] }).running) {
+        for (const n of run.nodes || []) { const set = this._live.get(n) || new Set(); set.add(String(run.id)); this._live.set(n, set); }
+      }
+    } catch (err) { /* Anzeige ist optional */ }
+    this._paintLive();
   }
   async _refreshRuns() {
     if (!this.flow || !this.flow.id) return;
@@ -827,6 +884,7 @@ class FlowBuilderPanel extends HTMLElement {
     this.$empty.style.display = this.flow.nodes.length ? 'none' : '';
     for (const node of this.flow.nodes) this.$world.append(this._nodeEl(node));
     this._updateBadges();
+    this._paintLive();
   }
   _nodeEl(node) {
     const d = typeDef(node.type);
@@ -907,7 +965,8 @@ class FlowBuilderPanel extends HTMLElement {
       const a = this._dotPos(from), b = this._dotPos(to);
       const d = this._curve(a.x, a.y, b.x, b.y);
       const sel = this.sel && this.sel.kind === 'edge' && this.sel.id === e.id;
-      const vis = document.createElementNS(ns, 'path'); vis.setAttribute('d', d); if (sel) vis.setAttribute('class', 'sel');
+      const vis = document.createElementNS(ns, 'path'); vis.setAttribute('d', d); vis.dataset.eid = e.id;
+      vis.setAttribute('class', [sel ? 'sel' : '', this._edgeLive && this._edgeLive.has(e.id) ? 'live' : ''].filter(Boolean).join(' '));
       const hit = document.createElementNS(ns, 'path'); hit.setAttribute('d', d); hit.setAttribute('class', 'hit');
       hit.addEventListener('pointerdown', (ev) => { ev.stopPropagation(); this._select({ kind: 'edge', id: e.id }); });
       this.$edges.append(vis, hit);

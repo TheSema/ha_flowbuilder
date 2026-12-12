@@ -304,6 +304,34 @@ const assert = require('assert');
   assert.equal(await click('header').isVisible(), true, 'Bearbeiten öffnet den Editor');
   assert.ok((await nodes.count()) > 0);
 
+  // 17) Live-Anzeige: laufender Baustein pulsiert, bis er fertig ist; Verbindungen leuchten nach „fertig“
+  const f0 = await p.evaluate(() => window.saved[0]);
+  const nid = f0.edges[0].from, port = f0.edges[0].fromPort, eid = f0.edges[0].id;
+  const nodeCls = () => p.evaluate((id) => [...document.querySelector('flowbuilder-panel').shadowRoot.querySelectorAll('.node')].find((n) => n.dataset.id === id).className, nid);
+  const ev = (status, run, extra = {}) => p.evaluate(([f, n, st, r, x]) => window.emit({ data: { flow_id: f, node_id: n, status: st, run: r, ...x } }), [f0.id, nid, status, run, extra]);
+  await ev('start', 'r9');
+  assert.match(await nodeCls(), /\brun\b/, 'laufender Baustein markiert');
+  assert.equal(await p.evaluate((id) => getComputedStyle([...document.querySelector('flowbuilder-panel').shadowRoot.querySelectorAll('.node')].find((n) => n.dataset.id === id)).animationName, nid), 'fbnode', 'Baustein pulsiert');
+  await p.waitForTimeout(1200);
+  assert.match(await nodeCls(), /\brun\b/, 'pulsiert weiter, bis er fertig ist');
+  await ev('start', 'r10');
+  await ev('done', 'r9', { ports: [port] });
+  assert.match(await nodeCls(), /\brun\b/, 'zweiter Lauf läuft noch');
+  assert.equal(await p.evaluate((id) => !!document.querySelector('flowbuilder-panel').shadowRoot.querySelector('svg.edges path.live') && [...document.querySelector('flowbuilder-panel').shadowRoot.querySelectorAll('svg.edges path.live')].some((x) => x.dataset.eid === id), eid), true, 'Verbindung leuchtet');
+  await ev('done', 'r10', { ports: [port] });
+  assert.doesNotMatch(await nodeCls(), /\brun\b/, 'fertig: kein Puls mehr');
+  assert.match(await nodeCls(), /\bok\b/, 'fertig: grün');
+  await ev('start', 'r11');
+  await p.evaluate(([f]) => window.emit({ data: { flow_id: f, node_id: '', status: 'finished', run: 'r11', run_status: 'cancelled' } }), [f0.id]);
+  assert.doesNotMatch(await nodeCls(), /\brun\b/, 'Lauf beendet/abgebrochen: Puls endet');
+  // Beim Öffnen eines schon laufenden Flows wird der Zustand übernommen
+  await click('header button.back').click();
+  await p.waitForTimeout(300);
+  await p.evaluate(([n]) => { window.running = [{ id: 'r5', started: new Date().toISOString(), trigger: {}, nodes: [n] }]; }, [nid]);
+  await click('.card button', { hasText: 'Bearbeiten' }).click();
+  await p.waitForTimeout(500);
+  assert.match(await nodeCls(), /\brun\b/, 'bereits laufender Baustein pulsiert nach dem Öffnen');
+
   await p.screenshot({ path: process.env.SHOT || path.join(require('os').tmpdir(), 'fb-ui.png') });
 
   assert.deepEqual(errs, [], 'keine Konsolenfehler');

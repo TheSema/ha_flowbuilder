@@ -170,6 +170,7 @@ class FlowManager:
         self._pending_store: Store = Store(hass, 1, PENDING_KEY)
         self.flows: dict[str, dict] = {}
         self.runs: deque[dict] = deque(maxlen=MAX_RUN_LOG)
+        self._live: dict[str, set[str]] = {}  # Lauf-ID -> Bausteine, die gerade ausgeführt werden
         self._active: dict[str, dict] = {}  # gerade laufende Läufe (Lauf-ID -> Protokolleintrag)
         self.pending: dict[str, dict] = {}
         self._unsubs: dict[str, list[Callable[[], None]]] = {}
@@ -342,7 +343,12 @@ class FlowManager:
         out = []
         for fid, flow in self.flows.items():
             running = [
-                {"id": r["id"], "started": r["started"], "trigger": r.get("trigger")}
+                {
+                    "id": r["id"],
+                    "started": r["started"],
+                    "trigger": r.get("trigger"),
+                    "nodes": sorted(self._live.get(r["id"], ())),
+                }
                 for r in self._active.values()
                 if r["flow_id"] == fid
             ]
@@ -633,10 +639,11 @@ class FlowManager:
         }
         self.runs.appendleft(record)
         self._active[record["id"]] = record
+        self._live[record["id"]] = set()
         self._emit(fid, "", "started", run=record["id"])
         run = _Run(flow, record)
         if announce:
-            self._emit(fid, start, "done", ports=["out"])
+            self._emit(fid, start, "done", ports=["out"], run=record["id"])
         try:
             run.main = asyncio.get_running_loop().create_task(
                 self._follow(run, start, ["out"], variables), eager_start=True
@@ -657,6 +664,7 @@ class FlowManager:
             record["error"] = str(err)
         finally:
             self._active.pop(record["id"], None)
+            self._live.pop(record["id"], None)
             self._save_runs()
             self._emit(fid, "", "finished", run=record["id"], run_status=record["status"])
 
@@ -685,7 +693,10 @@ class FlowManager:
             self._step(run, node, "error", "Schleifenschutz: zu viele Schritte")
             run.failed = True
             return
-        self._emit(fid, nid, "start")
+        rid = run.record["id"]
+        live = self._live.setdefault(rid, set())
+        live.add(nid)
+        self._emit(fid, nid, "start", run=rid)
         try:
             ports = await self._execute_node(run, node, variables)
         except asyncio.CancelledError:
@@ -693,12 +704,14 @@ class FlowManager:
         except Exception as err:  # noqa: BLE001
             message = str(err) or type(err).__name__
             _LOGGER.warning("Knoten %s (%s) fehlgeschlagen: %s", nid, node["type"], message)
-            self._emit(fid, nid, "error", message=message)
+            self._emit(fid, nid, "error", message=message, run=rid)
             self._step(run, node, "error", message)
             run.failed = True
             return
+        finally:
+            live.discard(nid)
         info = variables.pop("__info", "")
-        self._emit(fid, nid, "done", ports=ports, info=info)
+        self._emit(fid, nid, "done", ports=ports, info=info, run=rid)
         self._step(run, node, "ok", info or ", ".join(ports))
         await self._follow(run, nid, ports, variables)
 
@@ -776,7 +789,7 @@ class FlowManager:
                 variables["__info"] = info
                 return []  # Sackgasse: nichts folgt
             # Gesamten Lauf beenden: Schritt sofort festhalten, dann alle Pfade abbrechen.
-            self._emit(run.flow["id"], node["id"], "done", ports=[], info=info)
+            self._emit(run.flow["id"], node["id"], "done", ports=[], info=info, run=run.record["id"])
             self._step(run, node, "ok", info)
             run.ended = True
             run.interrupting = True  # laufende Pausen nicht nach einem Neustart fortsetzen
