@@ -665,10 +665,12 @@ class FlowManager:
             return ["done"]
 
         if ntype == "loop_until":
-            reason = await self._loop_until(run, node, variables)
-            if reason == "retrigger" and not cfg.get("done_on_retrigger"):
-                return []  # der neue Lauf übernimmt; „Danach“ würde mit ihm kollidieren
-            return ["done"]
+            reason_id, reason_type = await self._loop_until(run, node, variables)
+            ports = [reason_id] if reason_id else []
+            # „Danach (immer)“: bei erneutem Auslöser nur auf Wunsch (sonst Kollision mit dem neuen Lauf)
+            if not (reason_type == "retrigger" and not cfg.get("done_on_retrigger")):
+                ports.append("done")
+            return ports
 
         if ntype == "split":
             actual = self._split_source(cfg, variables)
@@ -785,59 +787,109 @@ class FlowManager:
         if body.done() and not body.cancelled():
             body.result()
 
-    async def _loop_until(self, run: _Run, node: dict, variables: dict[str, Any]) -> str:
-        """Wiederholt den Pfad „each“, bis eine Abbruchbedingung eintritt. Gibt den Grund zurück."""
+    @staticmethod
+    def _loop_conditions(cfg: dict) -> list[dict]:
+        """Abbruchbedingungen der Schleife (mit Übernahme des alten Formats aus v0.3.0)."""
+        if isinstance(cfg.get("conditions"), list):
+            return [
+                c for c in cfg["conditions"]
+                if isinstance(c, dict) and c.get("id") and c["id"] not in ("each", "done")
+            ]
+        out: list[dict] = []
+        if cfg.get("until_retrigger", True):
+            out.append({"id": "retrigger", "type": "retrigger", "label": "Auslöser erneut"})
+        if cfg.get("until_entity") and cfg.get("until_state"):
+            out.append({"id": "state", "type": "state", "label": "Zustand erreicht",
+                        "entity": cfg["until_entity"], "state": cfg["until_state"]})
+        if cfg.get("until_template"):
+            out.append({"id": "template", "type": "template", "label": "Bedingung erfüllt",
+                        "template": cfg["until_template"]})
+        if (to_float(cfg.get("timeout_seconds")) or 0) > 0:
+            out.append({"id": "timeout", "type": "timeout", "label": "Zeit abgelaufen",
+                        "seconds": cfg["timeout_seconds"]})
+        if (to_float(cfg.get("max_iterations")) or 0) > 0:
+            out.append({"id": "max", "type": "max", "label": "Max. Durchläufe",
+                        "count": cfg["max_iterations"]})
+        return out
+
+    async def _loop_until(
+        self, run: _Run, node: dict, variables: dict[str, Any]
+    ) -> tuple[str, str]:
+        """Wiederholt „each“, bis eine Bedingung eintritt. Gibt (Bedingungs-ID, Typ) zurück."""
         cfg = node.get("config") or {}
         fid, nid = run.flow["id"], node["id"]
         interval = max(0.5, to_float(cfg.get("interval_seconds")) or 10.0)
-        max_iter = int(to_float(cfg.get("max_iterations")) or 0)
-        timeout = to_float(cfg.get("timeout_seconds")) or 0
+        conditions = self._loop_conditions(cfg)
+        by_id = {c["id"]: c for c in conditions}
         stop = asyncio.Event()
         reason = ""
 
-        def request_stop(why: str) -> None:
+        def request_stop(cid: str) -> None:
             nonlocal reason
             if not stop.is_set():
-                reason = why
+                reason = cid
                 stop.set()
 
         cleanups: list[Callable[[], Any]] = []
-        if cfg.get("until_retrigger", True):
-            self._loops.setdefault(fid, set()).add(request_stop)
-            cleanups.append(lambda: self._loops.get(fid, set()).discard(request_stop))
+        templates: list[tuple[str, str]] = []
+        limits: list[tuple[str, int]] = []
+        retrigger_ids = [c["id"] for c in conditions if c.get("type") == "retrigger"]
+        if retrigger_ids:
 
-        entity = str(cfg.get("until_entity") or "")
-        want = str(cfg.get("until_state") or "")
-        if entity and want:
-            current = self.hass.states.get(entity)
-            if current is not None and current.state == want:
-                request_stop("state")
-            else:
+            def on_retrigger(_why: str, cid: str = retrigger_ids[0]) -> None:
+                request_stop(cid)
+
+            self._loops.setdefault(fid, set()).add(on_retrigger)
+            cleanups.append(lambda: self._loops.get(fid, set()).discard(on_retrigger))
+
+        for cond in conditions:
+            cid, ctype = cond["id"], cond.get("type")
+            if ctype == "state":
+                entity = str(cond.get("entity") or "")
+                want = str(cond.get("state") or "")
+                if not (entity and want):
+                    continue
+                current = self.hass.states.get(entity)
+                if current is not None and current.state == want:
+                    request_stop(cid)
+                    continue
 
                 @callback
-                def _changed(event: Event) -> None:
+                def _changed(event: Event, cid: str = cid, want: str = want) -> None:
                     new = event.data.get("new_state")
                     if new is not None and new.state == want:
-                        request_stop("state")
+                        request_stop(cid)
 
                 cleanups.append(async_track_state_change_event(self.hass, [entity], _changed))
-
-        if timeout > 0:
-            cleanups.append(self.hass.loop.call_later(timeout, request_stop, "timeout").cancel)
-
-        template = str(cfg.get("until_template") or "").strip()
-        if template and "{{" not in template and "{%" not in template:
-            template = "{{ " + template + " }}"
+            elif ctype == "template":
+                tmpl = str(cond.get("template") or "").strip()
+                if tmpl:
+                    if "{{" not in tmpl and "{%" not in tmpl:
+                        tmpl = "{{ " + tmpl + " }}"
+                    templates.append((cid, tmpl))
+            elif ctype == "timeout":
+                seconds = to_float(cond.get("seconds")) or 0
+                if seconds > 0:
+                    cleanups.append(self.hass.loop.call_later(seconds, request_stop, cid).cancel)
+            elif ctype == "max":
+                count = int(to_float(cond.get("count")) or 0)
+                if count > 0:
+                    limits.append((cid, count))
 
         iteration = 0
         try:
             while True:
-                if template and not stop.is_set() and self._truthy(self._render(template, variables)):
-                    request_stop("template")
+                if not stop.is_set():
+                    for cid, tmpl in templates:
+                        if self._truthy(self._render(tmpl, variables)):
+                            request_stop(cid)
+                            break
+                if not stop.is_set():
+                    for cid, count in limits:
+                        if iteration >= count:
+                            request_stop(cid)
+                            break
                 if stop.is_set():
-                    break
-                if max_iter and iteration >= max_iter:
-                    request_stop("max")
                     break
                 loop_vars = dict(variables)
                 loop_vars["repeat_index"] = iteration
@@ -855,13 +907,12 @@ class FlowManager:
         finally:
             for cleanup in cleanups:
                 cleanup()
-        names = {
-            "retrigger": "Auslöser erneut ausgelöst", "state": "Zustand erreicht",
-            "template": "Bedingung erfüllt", "timeout": "Zeitlimit", "max": "max. Durchläufe",
-        }
-        variables["loop_stop_reason"] = reason
-        variables["__info"] = f"{iteration}× durchlaufen · Ende: {names.get(reason, reason)}"
-        return reason
+        cond = by_id.get(reason, {})
+        label = cond.get("label") or cond.get("type") or reason
+        variables["loop_stop_reason"] = cond.get("type", "")
+        variables["loop_stop_label"] = label
+        variables["__info"] = f"{iteration}× durchlaufen · Ende: {label}"
+        return reason, cond.get("type", "")
 
     async def _wait_state(self, cfg: dict) -> list[str]:
         entity = str(cfg.get("entity_id") or "")

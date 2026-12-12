@@ -177,38 +177,65 @@ const assert = require('assert');
   assert.equal(await toSel.count() === 0 || !(await toSel.isVisible().catch(() => false)), true, 'mit Attribut: Textfeld statt Zustandsliste');
 
   // 0) Versionsanzeige (Editor und Integration gleich) und Warnung bei Abweichung
-  assert.match(await click('header .ver').innerText(), /^v0\.3\.0$/, 'Version sichtbar');
+  assert.match(await click('header .ver').innerText(), /^v0\.4\.0$/, 'Version sichtbar');
   const p2 = await b.newPage();
   await p2.goto('file://' + path.join(__dirname, 'page.html') + '?backend=0.9.9');
   await p2.waitForTimeout(300);
   assert.match(await p2.locator('flowbuilder-panel header .ver').innerText(), /Seite neu laden/, 'Warnung bei veraltetem Editor');
   await p2.close();
 
-  // 12) Schleife bis …
+  // 12) Schleife bis … : je Abbruchbedingung ein eigener Ausgang
   await drop('Schleife bis', 800, 500);
   const loop = nodes.last();
-  assert.deepEqual(await loop.locator('[data-port]').evaluateAll((e) => e.map((x) => x.dataset.port)), ['each', 'done']);
+  const portIds = () => loop.locator('[data-port]').evaluateAll((e) => e.map((x) => x.dataset.port));
+  const portTexts = () => loop.locator('.port').allInnerTexts();
+  let ids = await portIds();
+  assert.equal(ids.length, 3, 'Jeder Durchlauf + 1 Bedingung + Danach');
+  assert.equal(ids[0], 'each'); assert.equal(ids[2], 'done');
+  assert.ok((await portTexts()).some((t) => t.includes('↳ Auslöser erneut')), 'Ausgang der Standard-Bedingung');
   await loop.locator('.nh').click();
   const loopIdx = (await p.evaluate(() => document.querySelector('flowbuilder-panel').flow.nodes.length)) - 1;
-  const lcfg = await cfgOf(loopIdx);
-  assert.equal(lcfg.until_retrigger, true, 'Standard: bis der Auslöser erneut auslöst');
-  assert.equal(lcfg.interrupt, true);
-  assert.equal(lcfg.done_on_retrigger, false);
-  assert.match(await loop.locator('.nb').innerText(), /Auslöser erneut/);
+  assert.equal((await cfgOf(loopIdx)).conditions[0].type, 'retrigger', 'Standard: bis der Auslöser erneut auslöst');
   assert.match(await loop.locator('.badge').getAttribute('title'), /Jeder Durchlauf/, 'Hinweis: Pfad nicht verbunden');
-  // Abbruchbedingung per Gerätezustand (Zustands-Dropdown) – und Standard-Haken lässt sich abwählen
-  await click('.inspector label.switch', { hasText: 'Auslöser dieses Flows' }).locator('input').uncheck();
-  assert.equal((await cfgOf(loopIdx)).until_retrigger, false);
-  assert.match(await loop.locator('.badge').getAttribute('title'), /endlos/, 'Hinweis: keine Abbruchbedingung');
+
+  // zweite Bedingung: Gerät erreicht Zustand, eigener Name -> eigener Ausgang
+  const adder = p.locator('flowbuilder-panel .inspector select').filter({ hasText: 'Abbruchbedingung hinzufügen' });
+  await adder.selectOption('state');
+  assert.equal((await portIds()).length, 4, 'neuer Ausgang');
+  const card = click('.inspector .case').nth(1);
+  await card.locator('input[type=text]').first().fill('Bewegung');
+  assert.ok((await portTexts()).some((t) => t.includes('↳ Bewegung')), 'Ausgang trägt den eigenen Namen');
   await pickEntity('light.wz', /light\.wz\s*$/);
-  const untilSel = p.locator('flowbuilder-panel .inspector .field', { hasText: 'diesen Zustand' }).locator('select');
-  await untilSel.selectOption('off');
-  const l2 = await cfgOf(loopIdx);
-  assert.equal(l2.until_entity, 'light.wz'); assert.equal(l2.until_state, 'off');
-  assert.match(await loop.locator('.nb').innerText(), /light\.wz = off/);
-  assert.ok(!/endlos/.test((await loop.locator('.badge').getAttribute('title')) || ''), 'Hinweis „endlos“ verschwindet');
-  await p.locator('flowbuilder-panel .inspector .field', { hasText: 'nach … Sekunden' }).locator('input').fill('60');
-  assert.equal((await cfgOf(loopIdx)).timeout_seconds, 60);
+  await card.locator('.sc select').selectOption('on');
+  const k2 = (await cfgOf(loopIdx)).conditions[1];
+  assert.equal(k2.entity, 'light.wz'); assert.equal(k2.state, 'on'); assert.equal(k2.label, 'Bewegung');
+  assert.match(await loop.locator('.nb').innerText(), /Auslöser erneut, Bewegung/);
+
+  // Ausgang verbinden; Entfernen der Bedingung entfernt auch die Verbindung
+  const edgesFrom = () => p.evaluate((i) => { const e = document.querySelector('flowbuilder-panel'); const id = e.flow.nodes[i].id; return e.flow.edges.filter((x) => x.from === id).map((x) => x.fromPort); }, loopIdx);
+  const moveId = (await portIds())[2];
+  await p.evaluate(([i, port]) => { const e = document.querySelector('flowbuilder-panel'); const target = e.flow.nodes.find((n) => n.type === 'action_notify'); e._connect(e.flow.nodes[i].id, port, target.id); }, [loopIdx, moveId]);
+  assert.deepEqual(await edgesFrom(), [moveId], 'Verbindung am Ausgang „Bewegung“');
+  await click('.inspector .case').nth(1).locator('button.danger').click();   // Bedingung „Bewegung“ entfernen
+  assert.deepEqual(await edgesFrom(), [], 'Verbindung verschwindet mit der Bedingung');
+  await adder.selectOption('state');  // wieder hinzufügen, damit unten zwei Karten entfernt werden können
+
+  // Bedingungen entfernen -> Hinweis „endlos“
+  await click('.inspector .case').nth(0).locator('button.danger').click();
+  assert.equal((await portIds()).length, 3);
+  await click('.inspector .case').nth(0).locator('button.danger').click();
+  assert.deepEqual(await portIds(), ['each', 'done']);
+  assert.match(await loop.locator('.badge').getAttribute('title'), /endlos/, 'Hinweis: keine Abbruchbedingung');
+
+  // 13) Alte Schleife (v0.3.0) wird beim Import automatisch umgewandelt
+  const legacy = path.join(require('os').tmpdir(), 'fb-legacy.json');
+  require('fs').writeFileSync(legacy, JSON.stringify({ name: 'Alt', nodes: [{ id: 'a', type: 'loop_until', x: 0, y: 0, config: { interval_seconds: 5, until_retrigger: true, until_entity: 'light.wz', until_state: 'on', timeout_seconds: 30 } }], edges: [] }));
+  await p.locator('flowbuilder-panel input[type=file]').setInputFiles(legacy);
+  await p.waitForTimeout(200);
+  const migrated = await p.evaluate(() => document.querySelector('flowbuilder-panel').flow.nodes[0].config);
+  assert.deepEqual(migrated.conditions.map((k) => k.type), ['retrigger', 'state', 'timeout']);
+  assert.equal(migrated.conditions[1].entity, 'light.wz');
+  assert.deepEqual(await nodes.first().locator('[data-port]').evaluateAll((e) => e.map((x) => x.dataset.port)), ['each', 'retrigger', 'state', 'timeout', 'done'], 'alte Ausgänge behalten ihre IDs');
 
   await p.screenshot({ path: process.env.SHOT || path.join(require('os').tmpdir(), 'fb-ui.png') });
 

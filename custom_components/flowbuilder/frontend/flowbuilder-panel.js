@@ -1,6 +1,6 @@
 /* Flow Builder – grafischer Drag-&-Drop-Editor (ohne Build-Schritt, reines Web Component) */
 
-const FRONTEND_VERSION = '0.3.0';
+const FRONTEND_VERSION = '0.4.0';
 
 const h = (tag, attrs = {}, ...kids) => {
   const el = document.createElement(tag);
@@ -154,30 +154,13 @@ const NODE_TYPES = {
 
   loop_until: {
     cat: 'logic', label: 'Schleife bis …', icon: 'mdi:sync', color: '#8b5cf6',
-    desc: 'Wiederholt „Jeder Durchlauf“ immer wieder, bis etwas passiert – z. B. der Auslöser erneut auslöst',
-    defaults: () => ({
-      interval_seconds: 10, until_retrigger: true, until_entity: '', until_state: '', until_template: '',
-      timeout_seconds: 0, max_iterations: 0, interrupt: true, done_on_retrigger: false,
-    }),
-    ports: () => [{ id: 'each', label: 'Jeder Durchlauf' }, { id: 'done', label: 'Danach' }],
-    summary: (c) => {
-      const until = [c.until_retrigger ? 'Auslöser erneut' : '', c.until_entity ? `${c.until_entity} = ${c.until_state || '…'}` : '',
-        c.until_template ? 'Bedingung' : '', c.timeout_seconds > 0 ? `${c.timeout_seconds}s` : '', c.max_iterations > 0 ? `${c.max_iterations}×` : ''].filter(Boolean);
-      return `alle ${c.interval_seconds}s${until.length ? ' bis ' + until.join(' / ') : ' – ohne Ende!'}`;
-    },
-    form: (u, c) => [
-      u.number('Pause zwischen den Durchläufen (Sek.)', c, 'interval_seconds', { min: 1, hint: 'Der erste Durchlauf startet sofort.' }),
-      u.section('Beenden, sobald …'),
-      u.checkbox('der Auslöser dieses Flows erneut auslöst', c, 'until_retrigger', { hint: 'Ein neuer Lauf übernimmt; die Schleife des alten Laufs endet.' }),
-      u.entity('ein Gerät einen Zustand erreicht', c, 'until_entity'),
-      u.stateSelect('… diesen Zustand', c, 'until_state', () => [c.until_entity], {}),
-      u.textarea('eine Bedingung wahr wird (Vorlage)', c, 'until_template', { hint: "z. B. is_state('binary_sensor.tuer', 'off') – wird vor jedem Durchlauf geprüft" }),
-      u.number('nach … Sekunden insgesamt (0 = nie)', c, 'timeout_seconds'),
-      u.number('nach … Durchläufen (0 = nie)', c, 'max_iterations'),
-      u.section('Verhalten beim Beenden'),
-      u.checkbox('laufenden Durchlauf sofort abbrechen', c, 'interrupt', { hint: 'Sonst wird der aktuelle Durchlauf noch zu Ende geführt.' }),
-      u.checkbox('Pfad „Danach“ auch bei erneutem Auslöser ausführen', c, 'done_on_retrigger', { hint: 'Aus: Bei einem Neustart des Flows läuft „Danach“ nicht (sonst könnte es mit dem neuen Lauf kollidieren).' }),
-    ],
+    desc: 'Wiederholt „Jeder Durchlauf“, bis etwas passiert. Jede Abbruchbedingung hat ihren eigenen Ausgang.',
+    defaults: () => ({ interval_seconds: 10, conditions: [{ id: uid(), type: 'retrigger', label: 'Auslöser erneut' }], interrupt: true, done_on_retrigger: false }),
+    ports: (c) => [{ id: 'each', label: 'Jeder Durchlauf' },
+      ...(c.conditions || []).map((k) => ({ id: k.id, label: '↳ ' + (k.label || LOOP_TYPES[k.type] || k.type) })),
+      { id: 'done', label: 'Danach (immer)' }],
+    summary: (c) => `alle ${c.interval_seconds}s · Enden: ${(c.conditions || []).map((k) => k.label || k.type).join(', ') || 'keins – endlos!'}`,
+    form: (u, c, node) => u.loopForm(c, node),
   },
 
   action_service: {
@@ -216,6 +199,24 @@ const realType = (key) => NODE_TYPES[key].alias || key;
 const typeDef = (type) => NODE_TYPES[type];
 const portsOf = (node) => { const d = typeDef(node.type); return d.ports ? d.ports(node.config) : ONE; };
 const isTrigger = (type) => type.startsWith('trigger_');
+
+/* ------------------------------------------------------------------ Schleife: Bedingungen */
+const LOOP_TYPES = {
+  retrigger: 'Auslöser löst erneut aus', state: 'Gerät erreicht einen Zustand', template: 'Bedingung wird wahr (Vorlage)',
+  timeout: 'Zeitlimit erreicht', max: 'Anzahl Durchläufe erreicht',
+};
+const LOOP_DEFAULT_LABELS = { retrigger: 'Auslöser erneut', state: 'Zustand erreicht', template: 'Bedingung erfüllt', timeout: 'Zeit abgelaufen', max: 'Max. Durchläufe' };
+/** Alte Schleifen (v0.3.0: until_*-Felder) in Bedingungen mit eigenen Ausgängen umwandeln. */
+const migrateLoop = (n) => {
+  if (n.type !== 'loop_until' || (n.config && Array.isArray(n.config.conditions))) return;
+  const c = n.config || {}; const out = [];
+  if (c.until_retrigger !== false) out.push({ id: 'retrigger', type: 'retrigger', label: LOOP_DEFAULT_LABELS.retrigger });
+  if (c.until_entity) out.push({ id: 'state', type: 'state', label: LOOP_DEFAULT_LABELS.state, entity: c.until_entity, state: c.until_state || '' });
+  if (c.until_template) out.push({ id: 'template', type: 'template', label: LOOP_DEFAULT_LABELS.template, template: c.until_template });
+  if (c.timeout_seconds > 0) out.push({ id: 'timeout', type: 'timeout', label: LOOP_DEFAULT_LABELS.timeout, seconds: c.timeout_seconds });
+  if (c.max_iterations > 0) out.push({ id: 'max', type: 'max', label: LOOP_DEFAULT_LABELS.max, count: c.max_iterations });
+  n.config = { interval_seconds: c.interval_seconds ?? 10, conditions: out, interrupt: c.interrupt !== false, done_on_retrigger: !!c.done_on_retrigger };
+};
 
 /* ------------------------------------------------------------------ Mögliche Zustände */
 const STATE_LABELS = {
@@ -433,6 +434,7 @@ class FlowBuilderPanel extends HTMLElement {
   _openFlow(id) {
     if (!this._confirmDiscard()) { this._renderFlowSelect(); return; }
     this.flow = JSON.parse(JSON.stringify(this.flows.find((f) => f.id === id)));
+    this.flow.nodes.forEach(migrateLoop);
     this.sel = null; this.dirty = false;
     this._afterFlowChange();
     this._fit();
@@ -906,11 +908,20 @@ class FlowBuilderPanel extends HTMLElement {
     if (t === 'action_notify' && !c.message) out.push('Nachricht ist leer');
     if (t === 'repeat' && c.mode === 'items' && !c.items) out.push('Liste ist leer');
     if (t === 'loop_until') {
-      const hasStop = c.until_retrigger || (c.until_entity && c.until_state) || c.until_template || c.timeout_seconds > 0 || c.max_iterations > 0;
-      if (!hasStop) out.push('Keine Abbruchbedingung – die Schleife läuft endlos');
-      if (c.until_entity && !c.until_state) out.push('Zustand für das Gerät fehlt');
-      if (c.until_entity && !known(c.until_entity)) out.push(`Gerät „${c.until_entity}“ existiert nicht`);
+      const conds = c.conditions || [];
+      if (!conds.length) out.push('Keine Abbruchbedingung – die Schleife läuft endlos');
       if (!outs('each')) out.push('Pfad „Jeder Durchlauf“ ist nicht verbunden');
+      conds.forEach((k) => {
+        const nm = k.label || LOOP_TYPES[k.type];
+        if (k.type === 'state') {
+          if (!k.entity) out.push(`„${nm}“: Kein Gerät gewählt`);
+          else if (!known(k.entity)) out.push(`„${nm}“: Gerät „${k.entity}“ existiert nicht`);
+          if (k.entity && !k.state) out.push(`„${nm}“: Zustand fehlt`);
+        }
+        if (k.type === 'template' && !k.template) out.push(`„${nm}“: Vorlage fehlt`);
+        if (k.type === 'timeout' && !(k.seconds > 0)) out.push(`„${nm}“: Sekunden fehlen`);
+        if (k.type === 'max' && !(k.count > 0)) out.push(`„${nm}“: Anzahl fehlt`);
+      });
     }
     return out;
   }
@@ -953,6 +964,7 @@ class FlowBuilderPanel extends HTMLElement {
       for (const n of d.nodes) {
         if (!NODE_TYPES[n.type] || NODE_TYPES[n.type].alias) throw new Error('Unbekannter Baustein: ' + n.type);
         n.id = String(n.id || uid()); n.x = Number(n.x) || 0; n.y = Number(n.y) || 0;
+        migrateLoop(n);
         n.config = { ...NODE_TYPES[n.type].defaults(), ...(n.config || {}) };
       }
       if (!this._confirmDiscard()) return;
@@ -1072,8 +1084,10 @@ class FlowBuilderPanel extends HTMLElement {
         dd.replaceChildren(...(rows.length ? rows : [h('div', { class: 'none' }, 'Nichts gefunden')]));
         dd.style.display = 'block';
       };
-      input.addEventListener('focus', drawDD); input.addEventListener('input', drawDD);
-      input.addEventListener('blur', () => setTimeout(hide, 150));
+      let hideTimer = null;
+      const show = () => { clearTimeout(hideTimer); drawDD(); };
+      input.addEventListener('focus', show); input.addEventListener('input', show);
+      input.addEventListener('blur', () => { clearTimeout(hideTimer); hideTimer = setTimeout(hide, 150); });
       input.addEventListener('keydown', (e) => {
         if (e.key === 'Escape') hide();
         if (e.key === 'Enter') { const v = input.value.trim(); if (states[v]) { toggle(v, true); input.value = ''; hide(); } }
@@ -1161,6 +1175,41 @@ class FlowBuilderPanel extends HTMLElement {
           try { const v = JSON.parse(ta.value); if (typeof v !== 'object' || Array.isArray(v)) throw 0; c[key] = v; ta.classList.remove('bad'); self._touch(node); } catch { ta.classList.add('bad'); }
         });
         return field(label, ta, o.hint);
+      },
+      loopForm: (c, node) => {
+        if (!Array.isArray(c.conditions)) c.conditions = [];
+        const list = h('div', {});
+        const mkCond = (type) => ({ id: uid(), type, label: LOOP_DEFAULT_LABELS[type], ...(type === 'state' ? { entity: '', state: '' } : {}), ...(type === 'template' ? { template: '' } : {}), ...(type === 'timeout' ? { seconds: 60 } : {}), ...(type === 'max' ? { count: 10 } : {}) });
+        const redraw = () => list.replaceChildren(...c.conditions.map((k, i) => h('div', { class: 'case' },
+          h('div', { class: 'row' },
+            h('input', { type: 'text', value: k.label || '', placeholder: 'Name des Ausgangs', onInput: (e) => { k.label = e.target.value; self._touch(node, true); } }),
+            h('button', { class: 'btn danger', title: 'Bedingung entfernen', onClick: () => { c.conditions.splice(i, 1); self._touch(node, true); redraw(); } }, '×')),
+          h('select', { style: 'margin-bottom:8px', value: k.type, onChange: (e) => {
+            const old = k.type; k.type = e.target.value;
+            if (!k.label || k.label === LOOP_DEFAULT_LABELS[old]) k.label = LOOP_DEFAULT_LABELS[k.type];
+            Object.assign(k, { ...mkCond(k.type), id: k.id, label: k.label });
+            self._touch(node, true); redraw();
+          } }, ...Object.entries(LOOP_TYPES).map(([v, l]) => h('option', { value: v }, l))),
+          k.type === 'retrigger' ? h('div', { class: 'hint' }, 'Der Auslöser dieses Flows löst erneut aus.') : null,
+          k.type === 'state' ? [ui.entity('Gerät', k, 'entity'), ui.stateSelect('Zustand', k, 'state', () => [k.entity])] : null,
+          k.type === 'template' ? ui.textarea('Vorlage', k, 'template', { hint: "z. B. is_state('binary_sensor.tuer', 'off') – wird vor jedem Durchlauf geprüft" }) : null,
+          k.type === 'timeout' ? ui.number('Nach … Sekunden insgesamt', k, 'seconds', { min: 1 }) : null,
+          k.type === 'max' ? ui.number('Nach … Durchläufen', k, 'count', { min: 1 }) : null)));
+        redraw();
+        const adder = h('select', { onChange: (e) => {
+          const t = e.target.value; e.target.value = '';
+          if (!t) return;
+          c.conditions.push(mkCond(t)); self._touch(node, true); redraw();
+        } }, h('option', { value: '' }, '＋ Abbruchbedingung hinzufügen …'), ...Object.entries(LOOP_TYPES).map(([v, l]) => h('option', { value: v }, l)));
+        return [
+          ui.number('Pause zwischen den Durchläufen (Sek.)', c, 'interval_seconds', { min: 1, hint: 'Der erste Durchlauf startet sofort.' }),
+          ui.section('Beenden, sobald … (je Bedingung ein eigener Ausgang)'),
+          list, h('div', { class: 'field' }, adder,
+            h('div', { class: 'hint' }, 'Jede Bedingung bekommt rechts am Baustein einen eigenen Ausgang „↳ Name“. So kann z. B. „Auslöser erneut“ einfach enden, während „Bewegung“ einen Alarm auslöst. Ohne Verbindung endet der Ablauf dort still.')),
+          ui.section('Verhalten beim Beenden'),
+          ui.checkbox('laufenden Durchlauf sofort abbrechen', c, 'interrupt', { hint: 'Sonst wird der aktuelle Durchlauf noch zu Ende geführt.' }),
+          ui.checkbox('Ausgang „Danach (immer)“ auch bei erneutem Auslöser ausführen', c, 'done_on_retrigger', { hint: 'Aus: Bei einem Neustart des Flows läuft „Danach (immer)“ nicht (sonst könnte es mit dem neuen Lauf kollidieren). Die benannten Ausgänge laufen immer.' }),
+        ];
       },
       splitForm: (c, node) => {
         const out = [

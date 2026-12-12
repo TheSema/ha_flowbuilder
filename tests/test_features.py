@@ -339,3 +339,85 @@ async def test_panel_gets_integration_version(hass, manager):
     manifest = json.loads((pathlib.Path(__file__).parents[1] / "custom_components/flowbuilder/manifest.json").read_text())
     assert panel.config["version"] == manifest["version"]
     assert f"?v=" in panel.config["_panel_custom"]["module_url"]
+
+
+# ---- Schleife mit getrennten Ausgängen je Abbruchgrund ----------------------
+def monitor_flow(**extra):
+    """Überwachung: Auslöser erneut -> still beenden; Bewegung -> Alarm; Tür -> Hinweis."""
+    return flow(
+        [node("t", "trigger_manual"),
+         node("l", "loop_until", interval_seconds=5, conditions=[
+             {"id": "neu", "type": "retrigger", "label": "Neu gestartet"},
+             {"id": "move", "type": "state", "label": "Bewegung", "entity": "binary_sensor.motion", "state": "on"},
+             {"id": "door", "type": "state", "label": "Tür", "entity": "binary_sensor.door", "state": "on"}], **extra),
+         notify("tick", "prüfe"), notify("neu_n", "neu gestartet"), notify("alarm", "ALARM"),
+         notify("tuer", "Tür offen"), notify("fin", "fertig")],
+        [edge("t", "l"), edge("l", "tick", "each"), edge("l", "neu_n", "neu"), edge("l", "alarm", "move"),
+         edge("l", "tuer", "door"), edge("l", "fin", "done")],
+        enabled=False, name="Überwachung",
+    )
+
+
+async def test_loop_distinct_exits_motion_goes_to_alarm(hass, manager, freezer):
+    calls = async_mock_service(hass, "notify", "test")
+    hass.states.async_set("binary_sensor.motion", "off")
+    hass.states.async_set("binary_sensor.door", "off")
+    await manager.async_save_flow(monitor_flow())
+    manager.async_run_flow(manager.find_flow("Überwachung"))
+    await settle(hass)
+    await advance(hass, freezer, 5.1)
+    assert msgs(calls) == ["prüfe", "prüfe"]
+    hass.states.async_set("binary_sensor.motion", "on")
+    await settle(hass)
+    assert "ALARM" in msgs(calls) and "fertig" in msgs(calls)
+    assert "neu gestartet" not in msgs(calls) and "Tür offen" not in msgs(calls)
+    assert manager.runs[0]["status"] == "ok"
+    assert any("Ende: Bewegung" in s["msg"] for s in manager.runs[0]["steps"])
+
+
+async def test_loop_distinct_exits_retrigger_just_ends(hass, manager):
+    calls = async_mock_service(hass, "notify", "test")
+    hass.states.async_set("binary_sensor.motion", "off")
+    hass.states.async_set("binary_sensor.door", "off")
+    await manager.async_save_flow(monitor_flow())
+    f = manager.find_flow("Überwachung")
+    manager.async_run_flow(f)
+    await settle(hass)
+    manager.async_run_flow(f)  # Auslöser erneut
+    await settle(hass)
+    assert "neu gestartet" in msgs(calls)          # eigener Ausgang der alten Schleife
+    assert "ALARM" not in msgs(calls)
+    assert "fertig" not in msgs(calls)             # „Danach (immer)“ läuft bei Neustart nicht
+    assert msgs(calls).count("prüfe") == 2         # neue Schleife läuft
+
+
+async def test_loop_second_state_exit_is_independent(hass, manager):
+    calls = async_mock_service(hass, "notify", "test")
+    hass.states.async_set("binary_sensor.motion", "off")
+    hass.states.async_set("binary_sensor.door", "off")
+    await manager.async_save_flow(monitor_flow())
+    manager.async_run_flow(manager.find_flow("Überwachung"))
+    await settle(hass)
+    hass.states.async_set("binary_sensor.door", "on")
+    await settle(hass)
+    assert "Tür offen" in msgs(calls) and "ALARM" not in msgs(calls)
+
+
+async def test_loop_condition_precedence_and_no_conditions_runs_until_limit(hass, manager, freezer):
+    calls = async_mock_service(hass, "notify", "test")
+    hass.states.async_set("binary_sensor.motion", "on")  # beim Start bereits erfüllt -> keine Durchläufe
+    hass.states.async_set("binary_sensor.door", "off")
+    await manager.async_save_flow(monitor_flow())
+    manager.async_run_flow(manager.find_flow("Überwachung"))
+    await settle(hass)
+    assert msgs(calls) == ["ALARM", "fertig"]
+
+
+async def test_old_loop_config_still_works(hass, manager):
+    """Flows aus v0.3.0 (until_*-Felder, Ausgang „done“) laufen unverändert."""
+    calls = async_mock_service(hass, "notify", "test")
+    hass.states.async_set("binary_sensor.door", "off")
+    await manager.async_save_flow(loop_flow(until_retrigger=False, until_entity="binary_sensor.door", until_state="off"))
+    manager.async_run_flow(next(iter(manager.flows.values())))
+    await settle(hass)
+    assert msgs(calls) == ["fertig"]
