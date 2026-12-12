@@ -1,6 +1,6 @@
 /* Flow Builder – grafischer Drag-&-Drop-Editor (ohne Build-Schritt, reines Web Component) */
 
-const FRONTEND_VERSION = '0.7.0';
+const FRONTEND_VERSION = '0.7.1';
 
 const h = (tag, attrs = {}, ...kids) => {
   const el = document.createElement(tag);
@@ -382,6 +382,43 @@ svg.edges path.tmp{stroke:var(--fb-accent);stroke-dasharray:6 4}
 @keyframes fbpulse{50%{opacity:.45}}
 .csub{font-size:12.5px;color:var(--fb-sub)}.cact{display:flex;gap:6px;margin-top:6px}
 .dempty{text-align:center;color:var(--fb-sub);padding:60px 0}
+
+.menu,.fab,.sheetx{display:none}
+.app.narrow .menu{display:inline-flex}
+.dot::after{content:'';position:absolute;inset:-10px}
+@media (max-width:820px){
+  .warn{font-size:11px;padding:3px 8px}
+  header{flex-wrap:nowrap;overflow-x:auto;gap:6px;padding:6px 8px}
+  header>*{flex:none}
+  header .hm,.hm{display:none!important}
+  header input[type=text]{width:140px!important}
+  .btn{padding:8px 10px;min-height:40px}
+  .btn .lbl{display:none}
+  .back .lbl{display:inline}
+  .status{display:none}
+  .menu{display:inline-flex}
+  .app:not(.narrow) .menu{display:none}
+  .main{position:relative}
+  .palette{position:fixed;left:0;right:0;bottom:0;width:auto;height:55vh;z-index:30;border-right:0;border-top:1px solid var(--fb-line);border-radius:16px 16px 0 0;box-shadow:0 -4px 16px rgba(0,0,0,.25);transform:translateY(105%);transition:transform .2s}
+  .app.pal-open .palette{transform:none}
+  .pitem{padding:12px 10px;font-size:15px}
+  .inspector{position:fixed;left:0;right:0;bottom:0;width:auto;height:52vh;z-index:30;border-left:0;border-top:1px solid var(--fb-line);border-radius:16px 16px 0 0;box-shadow:0 -4px 16px rgba(0,0,0,.25);transform:translateY(105%);transition:transform .2s;padding-top:14px}
+  .app.insp-open .inspector{transform:none}
+  .fab{display:inline-flex;position:fixed;left:12px;bottom:14px;z-index:20;gap:6px;align-items:center;border:0;border-radius:28px;padding:12px 18px;background:var(--fb-accent);color:#fff;box-shadow:0 3px 10px rgba(0,0,0,.35);font-weight:500}
+  .app.pal-open .fab,.app.insp-open .fab,.dashview .fab{display:none}
+  .app.pal-open .sheetx{display:inline-flex;bottom:calc(55vh - 46px)}
+  .app.insp-open .sheetx{display:inline-flex;bottom:calc(52vh - 46px)}
+  .sheetx{position:fixed;right:10px;z-index:40;padding:6px 8px;min-height:0}
+  .hintbar{display:none}
+  .zoom{bottom:76px}
+  .log{left:8px;bottom:76px;max-width:calc(100vw - 80px)}
+  .dash{padding:10px}
+  .dtop{gap:6px}.dtop h1{font-size:17px}.dsearch{width:100%!important;order:9}
+  .dtop select{width:auto}
+  .tiles{display:grid;grid-template-columns:1fr 1fr}.tile{min-width:0}
+  .cards{grid-template-columns:1fr}
+  .dialog{padding:14px}
+}
 .bad{border-color:#e53935!important}
 .empty{color:var(--fb-sub);text-align:center;margin-top:40px;font-size:14px}
 .zoom{position:absolute;right:12px;bottom:12px;display:flex;flex-direction:column;gap:4px}
@@ -436,7 +473,11 @@ class FlowBuilderPanel extends HTMLElement {
     if (first) this._init();
   }
   get hass() { return this._hass; }
-  set narrow(_) {} set route(_) {}
+  set narrow(n) { this._narrow = !!n; const app = this.shadowRoot && this.shadowRoot.querySelector('.app'); if (app) app.classList.toggle('narrow', this._narrow); }
+  set route(_) {}
+  _isMobile() { return window.matchMedia('(max-width: 820px)').matches; }
+  _toggleMenu() { this.dispatchEvent(new Event('hass-toggle-menu', { bubbles: true, composed: true })); }
+  _menuBtn() { return h('button', { class: 'btn menu', title: 'Seitenleiste', onClick: () => this._toggleMenu() }, h('ha-icon', { icon: 'mdi:menu' })); }
   set panel(p) { this._panel = p; this._renderVersion(); }
   _renderVersion() {
     if (!this.$ver) return;
@@ -580,24 +621,25 @@ class FlowBuilderPanel extends HTMLElement {
     root.append(h('style', {}, STYLE));
     this.$name = h('input', { type: 'text', placeholder: 'Name des Flows', style: 'width:200px', onInput: () => this._markDirty() });
     this.$enabled = h('input', { type: 'checkbox', onChange: () => { this._markDirty(); } });
-    this.$select = h('select', { onChange: (e) => (e.target.value === '__new' ? this._newFlow() : this._openFlow(e.target.value)) });
+    this.$select = h('select', { class: 'hm', onChange: (e) => (e.target.value === '__new' ? this._newFlow() : this._openFlow(e.target.value)) });
     this.$status = h('span', { class: 'status' });
-    this.$ver = h('span', { class: 'ver' });
+    this.$ver = h('span', { class: 'ver hm' });
     this.$ver2 = h('span', { class: 'ver' });
     this.$undo = h('button', { class: 'btn', title: 'Rückgängig (Strg+Z)', onClick: () => this._undo() }, h('ha-icon', { icon: 'mdi:undo' }));
     this.$redo = h('button', { class: 'btn', title: 'Wiederholen (Strg+Y)', onClick: () => this._redo() }, h('ha-icon', { icon: 'mdi:redo' }));
-    this.$tpl = h('select', { title: 'Mit einer Vorlage starten', onChange: (e) => { const k = e.target.value; e.target.value = ''; if (k) this._useTemplate(k); } },
+    this.$tpl = h('select', { class: 'hm', title: 'Mit einer Vorlage starten', onChange: (e) => { const k = e.target.value; e.target.value = ''; if (k) this._useTemplate(k); } },
       h('option', { value: '' }, 'Vorlage …'), ...Object.entries(TEMPLATES).map(([k, t]) => h('option', { value: k }, t.label)));
     this.$file = h('input', { type: 'file', accept: '.json,application/json', style: 'display:none', onChange: (e) => this._import(e.target.files[0], e.target) });
     const header = h('header', {},
-      h('button', { class: 'btn back', title: 'Zurück zur Übersicht', onClick: () => this._showDash() }, h('ha-icon', { icon: 'mdi:view-dashboard-outline' }), 'Übersicht'),
-      h('h1', {}, 'Flow Builder'), this.$ver, this.$select, this.$name,
+      this._menuBtn(),
+      h('button', { class: 'btn back', title: 'Zurück zur Übersicht', onClick: () => this._showDash() }, h('ha-icon', { icon: 'mdi:view-dashboard-outline' }), h('span', { class: 'lbl' }, 'Übersicht')),
+      h('h1', { class: 'hm' }, 'Flow Builder'), this.$ver, this.$select, this.$name,
       h('label', { class: 'switch' }, this.$enabled, 'Aktiv'), this.$undo, this.$redo, this.$tpl,
       h('button', { class: 'btn', title: 'Flow als Datei exportieren', onClick: () => this._export() }, h('ha-icon', { icon: 'mdi:export' })),
-      h('button', { class: 'btn imp', title: 'Flow importieren – Dateityp: .json (Format „flowbuilder“). Klicken für Details und KI-Prompt', onClick: () => this._importDialog() }, h('ha-icon', { icon: 'mdi:import' }), 'Import (.json)'), this.$file,
+      h('button', { class: 'btn imp', title: 'Flow importieren – Dateityp: .json (Format „flowbuilder“). Klicken für Details und KI-Prompt', onClick: () => this._importDialog() }, h('ha-icon', { icon: 'mdi:import' }), h('span', { class: 'lbl' }, 'Import (.json)')), this.$file,
       h('span', { class: 'sp' }), this.$status,
-      h('button', { class: 'btn', onClick: () => this._run() }, h('ha-icon', { icon: 'mdi:play' }), 'Jetzt ausführen'),
-      h('button', { class: 'btn primary', onClick: () => this._save() }, h('ha-icon', { icon: 'mdi:content-save' }), 'Speichern'),
+      h('button', { class: 'btn', onClick: () => this._run() }, h('ha-icon', { icon: 'mdi:play' }), h('span', { class: 'lbl' }, 'Jetzt ausführen')),
+      h('button', { class: 'btn primary', onClick: () => this._save() }, h('ha-icon', { icon: 'mdi:content-save' }), h('span', { class: 'lbl' }, 'Speichern')),
       h('button', { class: 'btn danger', onClick: () => this._delete() }, h('ha-icon', { icon: 'mdi:delete' })));
     this.$palette = h('div', { class: 'palette' });
     this.$world = h('div', { class: 'world' });
@@ -615,7 +657,10 @@ class FlowBuilderPanel extends HTMLElement {
         h('button', { class: 'btn', title: 'Alles anzeigen', onClick: () => this._fit() }, '⤢')));
     this.$inspector = h('div', { class: 'inspector' });
     this.$dash = h('div', { class: 'dash' });
-    root.append(h('div', { class: 'app dashview' }, h('div', { class: 'warn' }, '⚠️ Mit KI „vibe coded“ und nicht von Menschen geprüft – Nutzung auf eigene Gefahr. Keine sicherheitskritischen Abläufe damit bauen.'), header, this.$dash, h('div', { class: 'main' }, this.$palette, this.$canvas, this.$inspector)));
+    this.$fab = h('button', { class: 'fab', title: 'Baustein hinzufügen', onClick: () => this._mobilePanel(this.shadowRoot.querySelector('.app').classList.contains('pal-open') ? null : 'pal') }, h('ha-icon', { icon: 'mdi:plus' }), 'Baustein');
+    this.$sheetx = h('button', { class: 'btn sheetx', title: 'Schließen', onClick: () => this._mobilePanel(null) }, h('ha-icon', { icon: 'mdi:close' }));
+    root.append(h('div', { class: 'app dashview' }, h('div', { class: 'warn' }, '⚠️ Mit KI „vibe coded“ und nicht von Menschen geprüft – Nutzung auf eigene Gefahr. Keine sicherheitskritischen Abläufe damit bauen.'), header, this.$dash, h('div', { class: 'main' }, this.$palette, this.$canvas, this.$inspector, this.$fab, this.$sheetx)));
+    this.shadowRoot.querySelector('.app').classList.toggle('narrow', !!this._narrow);
     this._buildPalette();
     this._bindCanvas();
     this._renderVersion();
@@ -681,12 +726,28 @@ class FlowBuilderPanel extends HTMLElement {
       this._addNode(key, p.x - 115, p.y - 20);
     });
     cv.addEventListener('wheel', (e) => { e.preventDefault(); this._zoomBy(e.deltaY < 0 ? 1.1 : 1 / 1.1, e.clientX, e.clientY); }, { passive: false });
+    // Zwei Finger: Zoomen und Verschieben
+    const ptrs = new Map(); let pinch = null;
+    const mid = () => { const [a, b] = [...ptrs.values()]; return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, d: Math.hypot(a.x - b.x, a.y - b.y) || 1 }; };
+    cv.addEventListener('pointerdown', (e) => { if (e.pointerType !== 'touch') return; ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY }); if (ptrs.size === 2) pinch = mid(); });
+    cv.addEventListener('pointermove', (e) => {
+      if (!ptrs.has(e.pointerId)) return;
+      ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (ptrs.size === 2 && pinch) {
+        const m = mid();
+        this.pan.x += m.x - pinch.x; this.pan.y += m.y - pinch.y;
+        this._zoomBy(m.d / pinch.d, m.x, m.y);
+        pinch = m; this._applyView();
+      }
+    });
+    const lift = (e) => { ptrs.delete(e.pointerId); if (ptrs.size < 2) pinch = null; };
+    cv.addEventListener('pointerup', lift); cv.addEventListener('pointercancel', lift);
     cv.addEventListener('pointerdown', (e) => {
       if (e.target !== cv && e.target !== this.$world && e.target !== this.$empty) return;
       this._select(null);
       const start = { x: e.clientX, y: e.clientY, px: this.pan.x, py: this.pan.y };
       cv.classList.add('panning');
-      const move = (m) => { this.pan.x = start.px + m.clientX - start.x; this.pan.y = start.py + m.clientY - start.y; this._applyView(); };
+      const move = (m) => { if (ptrs.size > 1) return; this.pan.x = start.px + m.clientX - start.x; this.pan.y = start.py + m.clientY - start.y; this._applyView(); };
       const up = () => { cv.classList.remove('panning'); document.removeEventListener('pointermove', move); document.removeEventListener('pointerup', up); };
       document.addEventListener('pointermove', move); document.addEventListener('pointerup', up);
     });
@@ -719,8 +780,15 @@ class FlowBuilderPanel extends HTMLElement {
     } else this.flow.edges = this.flow.edges.filter((e) => e.id !== this.sel.id);
     this.sel = null; this._markDirty(true); this._renderAll();
   }
+  /** Handy: unteres Blatt für Palette ('pal') oder Einstellungen ('insp'); null = schließen */
+  _mobilePanel(which) {
+    const app = this.shadowRoot.querySelector('.app');
+    app.classList.toggle('pal-open', which === 'pal');
+    app.classList.toggle('insp-open', which === 'insp');
+  }
   _select(sel) {
     this.sel = sel;
+    if (this._isMobile()) this._mobilePanel(sel ? 'insp' : (this.shadowRoot.querySelector('.app').classList.contains('pal-open') ? 'pal' : null));
     this.$world.querySelectorAll('.node').forEach((n) => n.classList.toggle('sel', !!sel && sel.kind === 'node' && n.dataset.id === sel.id));
     this._renderEdges(); this._renderInspector();
   }
@@ -1044,15 +1112,15 @@ class FlowBuilderPanel extends HTMLElement {
     const search = h('input', { type: 'text', placeholder: 'Suchen …', class: 'dsearch', onInput: (e) => { this._dashQuery = e.target.value; this._renderDash(); const el = this.$dash.querySelector('.dsearch'); el.focus(); el.setSelectionRange(el.value.length, el.value.length); } });
     search.value = this._dashQuery || '';
     const top = h('div', { class: 'dtop' },
-      h('h1', {}, 'Flow Builder'), this.$ver2, h('span', { class: 'sp' }), search, tpl,
-      h('button', { class: 'btn', onClick: () => this._importDialog() }, h('ha-icon', { icon: 'mdi:import' }), 'Import (.json)'),
-      h('button', { class: 'btn primary', onClick: () => this._newFlow() }, h('ha-icon', { icon: 'mdi:plus' }), 'Neuer Flow'));
+      this._menuBtn(), h('h1', {}, 'Flow Builder'), this.$ver2, h('span', { class: 'sp' }), search, tpl,
+      h('button', { class: 'btn', onClick: () => this._importDialog() }, h('ha-icon', { icon: 'mdi:import' }), h('span', { class: 'lbl' }, 'Import (.json)')),
+      h('button', { class: 'btn primary', onClick: () => this._newFlow() }, h('ha-icon', { icon: 'mdi:plus' }), h('span', { class: 'lbl' }, 'Neuer Flow')));
     const tiles = h('div', { class: 'tiles' }, tile('all', 'Flows', counts.all, ''), tile('on', 'Aktiv', counts.on, 'on'), tile('off', 'Inaktiv', counts.off, 'off'), tile('run', 'Laufen gerade', counts.run, 'run'));
     const body = !this.flows.length
       ? h('div', { class: 'dempty' }, h('ha-icon', { icon: 'mdi:graph-outline' }), h('p', {}, 'Noch keine Flows. Lege mit „Neuer Flow“ los, wähle eine Vorlage oder importiere eine .json-Datei.'))
       : shown.length ? h('div', { class: 'cards' }, ...shown.map((f) => this._dashCard(f, ov[f.id])))
         : h('div', { class: 'dempty' }, h('p', {}, 'Keine Flows für diesen Filter.'));
-    this.$dash.replaceChildren(top, tiles, this._dashError ? h('div', { class: 'err-t' }, this._dashError) : null, body);
+    this.$dash.replaceChildren(...[top, tiles, this._dashError ? h('div', { class: 'err-t' }, this._dashError) : null, body].filter(Boolean));
   }
   _dashCard(f, o) {
     o = o || { running: [], waiting: 0, last: null };

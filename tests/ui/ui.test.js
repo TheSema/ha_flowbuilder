@@ -183,7 +183,7 @@ const assert = require('assert');
   assert.equal(await toSel.count() === 0 || !(await toSel.isVisible().catch(() => false)), true, 'mit Attribut: Textfeld statt Zustandsliste');
 
   // 0) Versionsanzeige (Editor und Integration gleich) und Warnung bei Abweichung
-  assert.match(await click('header .ver').innerText(), /^v0\.7\.0$/, 'Version sichtbar');
+  assert.match(await click('header .ver').innerText(), /^v0\.7\.1$/, 'Version sichtbar');
   const p2 = await b.newPage();
   await p2.goto('file://' + path.join(__dirname, 'page.html') + '?backend=0.9.9');
   await p2.waitForTimeout(300);
@@ -272,6 +272,7 @@ const assert = require('assert');
   // 16) Dashboard: Karten, Aktiv/Inaktiv, „läuft gerade“, Filter
   await click('header button.back').click();
   await p.waitForTimeout(300);
+  assert.doesNotMatch(await click('.dash').innerText(), /null/, 'keine „null“-Anzeige');
   assert.equal(await click('.card').count(), 1, 'eine Karte');
   const tileNum = (k) => click(`.tile[data-filter="${k}"] b`).innerText();
   assert.equal(await tileNum('all'), '1');
