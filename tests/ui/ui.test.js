@@ -183,7 +183,8 @@ const assert = require('assert');
   assert.equal(await toSel.count() === 0 || !(await toSel.isVisible().catch(() => false)), true, 'mit Attribut: Textfeld statt Zustandsliste');
 
   // 0) Versionsanzeige (Editor und Integration gleich) und Warnung bei Abweichung
-  assert.match(await click('header .ver').innerText(), /^v0\.7\.1$/, 'Version sichtbar');
+  const expectVer = require('fs').readFileSync(path.join(__dirname, '../../custom_components/flowbuilder/manifest.json'), 'utf8').match(/"version": "([^"]+)"/)[1];
+  assert.equal(await click('header .ver').innerText(), 'v' + expectVer, 'Version sichtbar (Editor = manifest.json)');
   const p2 = await b.newPage();
   await p2.goto('file://' + path.join(__dirname, 'page.html') + '?backend=0.9.9');
   await p2.waitForTimeout(300);
