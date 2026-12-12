@@ -329,3 +329,13 @@ async def test_loop_iterations_do_not_hit_step_limit(hass, manager, freezer):
         await settle(hass)
     assert len(calls) >= 510
     assert manager.runs[0]["status"] == "running"
+
+
+async def test_panel_gets_integration_version(hass, manager):
+    import json
+    import pathlib
+
+    panel = hass.data["frontend_panels"]["flowbuilder"]
+    manifest = json.loads((pathlib.Path(__file__).parents[1] / "custom_components/flowbuilder/manifest.json").read_text())
+    assert panel.config["version"] == manifest["version"]
+    assert f"?v=" in panel.config["_panel_custom"]["module_url"]

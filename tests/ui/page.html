@@ -34,5 +34,7 @@ const hass = {
     return { started: 1 };
   },
 };
-document.querySelector('flowbuilder-panel').hass = hass;
+const el = document.querySelector('flowbuilder-panel');
+el.panel = { config: { version: new URLSearchParams(location.search).get('backend') || '0.3.0' } };
+el.hass = hass;
 </script></body></html>

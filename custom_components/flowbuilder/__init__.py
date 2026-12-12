@@ -11,6 +11,7 @@ from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.loader import async_get_integration
 
 from .const import DOMAIN, PANEL_URL, PLATFORMS, STATIC_URL
 from .engine import FlowManager
@@ -42,6 +43,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             os.path.getmtime, os.path.join(frontend_dir, "flowbuilder-panel.js")
         )
     )
+    integration = await async_get_integration(hass, DOMAIN)
     await panel_custom.async_register_panel(
         hass,
         webcomponent_name="flowbuilder-panel",
@@ -50,7 +52,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         sidebar_title="Flow Builder",
         sidebar_icon="mdi:graph-outline",
         require_admin=True,
-        config={},
+        config={"version": str(integration.version)},
     )
 
     async def _run_flow(call: ServiceCall) -> None:

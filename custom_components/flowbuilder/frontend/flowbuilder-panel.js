@@ -1,5 +1,7 @@
 /* Flow Builder – grafischer Drag-&-Drop-Editor (ohne Build-Schritt, reines Web Component) */
 
+const FRONTEND_VERSION = '0.3.0';
+
 const h = (tag, attrs = {}, ...kids) => {
   const el = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs || {})) {
@@ -292,6 +294,7 @@ input:focus,select:focus,textarea:focus{outline:2px solid var(--fb-accent);outli
 header select{width:auto;min-width:180px}
 .switch{display:inline-flex;align-items:center;gap:6px;cursor:pointer;user-select:none}
 .status{color:var(--fb-sub);font-size:13px}
+.ver{color:var(--fb-sub);font-size:11px}
 .main{flex:1;display:flex;min-height:0}
 .palette{width:210px;overflow:auto;padding:10px;background:var(--fb-card);border-right:1px solid var(--fb-line);flex:none}
 .palette h3{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--fb-sub);margin:14px 0 6px}
@@ -388,7 +391,19 @@ class FlowBuilderPanel extends HTMLElement {
     if (first) this._init();
   }
   get hass() { return this._hass; }
-  set narrow(_) {} set route(_) {} set panel(_) {}
+  set narrow(_) {} set route(_) {}
+  set panel(p) { this._panel = p; this._renderVersion(); }
+  _renderVersion() {
+    if (!this.$ver) return;
+    const backend = this._panel && this._panel.config && this._panel.config.version;
+    this.$ver.textContent = `v${FRONTEND_VERSION}`;
+    this.$ver.title = 'Version des Editors';
+    this.$ver.style.color = '';
+    if (backend && backend !== FRONTEND_VERSION) {
+      this.$ver.textContent = `⚠ Editor v${FRONTEND_VERSION}, Integration v${backend} – Seite neu laden (Strg+F5)`;
+      this.$ver.style.color = '#e53935';
+    }
+  }
 
   disconnectedCallback() {
     if (this._unsubEvents) this._unsubEvents.then((u) => u()).catch(() => {});
@@ -516,13 +531,14 @@ class FlowBuilderPanel extends HTMLElement {
     this.$enabled = h('input', { type: 'checkbox', onChange: () => { this._markDirty(); } });
     this.$select = h('select', { onChange: (e) => (e.target.value === '__new' ? this._newFlow() : this._openFlow(e.target.value)) });
     this.$status = h('span', { class: 'status' });
+    this.$ver = h('span', { class: 'ver' });
     this.$undo = h('button', { class: 'btn', title: 'Rückgängig (Strg+Z)', onClick: () => this._undo() }, h('ha-icon', { icon: 'mdi:undo' }));
     this.$redo = h('button', { class: 'btn', title: 'Wiederholen (Strg+Y)', onClick: () => this._redo() }, h('ha-icon', { icon: 'mdi:redo' }));
     this.$tpl = h('select', { title: 'Mit einer Vorlage starten', onChange: (e) => { const k = e.target.value; e.target.value = ''; if (k) this._useTemplate(k); } },
       h('option', { value: '' }, 'Vorlage …'), ...Object.entries(TEMPLATES).map(([k, t]) => h('option', { value: k }, t.label)));
     this.$file = h('input', { type: 'file', accept: '.json,application/json', style: 'display:none', onChange: (e) => this._import(e.target.files[0], e.target) });
     const header = h('header', {},
-      h('h1', {}, 'Flow Builder'), this.$select, this.$name,
+      h('h1', {}, 'Flow Builder'), this.$ver, this.$select, this.$name,
       h('label', { class: 'switch' }, this.$enabled, 'Aktiv'), this.$undo, this.$redo, this.$tpl,
       h('button', { class: 'btn', title: 'Flow als Datei exportieren', onClick: () => this._export() }, h('ha-icon', { icon: 'mdi:export' })),
       h('button', { class: 'btn', title: 'Flow aus Datei importieren', onClick: () => this.$file.click() }, h('ha-icon', { icon: 'mdi:import' })), this.$file,
@@ -548,6 +564,7 @@ class FlowBuilderPanel extends HTMLElement {
     root.append(h('div', { class: 'app' }, h('div', { class: 'warn' }, '⚠️ Mit KI „vibe coded“ und nicht von Menschen geprüft – Nutzung auf eigene Gefahr. Keine sicherheitskritischen Abläufe damit bauen.'), header, h('div', { class: 'main' }, this.$palette, this.$canvas, this.$inspector)));
     this._buildPalette();
     this._bindCanvas();
+    this._renderVersion();
   }
 
   _buildPalette() {

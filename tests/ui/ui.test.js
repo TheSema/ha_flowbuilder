@@ -176,6 +176,14 @@ const assert = require('assert');
   await p.locator('flowbuilder-panel .inspector .field', { hasText: 'Attribut (optional)' }).locator('input').fill('battery');
   assert.equal(await toSel.count() === 0 || !(await toSel.isVisible().catch(() => false)), true, 'mit Attribut: Textfeld statt Zustandsliste');
 
+  // 0) Versionsanzeige (Editor und Integration gleich) und Warnung bei Abweichung
+  assert.match(await click('header .ver').innerText(), /^v0\.3\.0$/, 'Version sichtbar');
+  const p2 = await b.newPage();
+  await p2.goto('file://' + path.join(__dirname, 'page.html') + '?backend=0.9.9');
+  await p2.waitForTimeout(300);
+  assert.match(await p2.locator('flowbuilder-panel header .ver').innerText(), /Seite neu laden/, 'Warnung bei veraltetem Editor');
+  await p2.close();
+
   // 12) Schleife bis …
   await drop('Schleife bis', 800, 500);
   const loop = nodes.last();
