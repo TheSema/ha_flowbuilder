@@ -9,6 +9,7 @@ from collections.abc import Callable, Coroutine
 from datetime import time as dtime, timedelta
 import json
 import logging
+import math
 import time
 from typing import Any
 import uuid
@@ -30,6 +31,9 @@ from homeassistant.util import dt as dt_util
 from .const import (
     DEFAULT_ACTION_TIMEOUT,
     EVENT_NODE,
+    FORBIDDEN_EVENT_TYPES,
+    MAX_FIRES_PER_WINDOW,
+    MAX_FLOW_BYTES,
     MAX_REPEAT,
     MAX_RUN_LOG,
     MAX_STEPS_PER_RUN,
@@ -39,6 +43,7 @@ from .const import (
     RUNS_KEY,
     STORAGE_KEY,
     STORAGE_VERSION,
+    FIRE_WINDOW_SECONDS,
     TRIGGER_TYPES,
 )
 
@@ -59,9 +64,10 @@ def parse_time(value: Any, default: str = "00:00:00") -> dtime:
 
 def to_float(value: Any) -> float | None:
     try:
-        return float(str(value).strip())
+        num = float(str(value).strip())
     except (TypeError, ValueError):
         return None
+    return num if math.isfinite(num) else None
 
 
 def match_case(op: str, actual: Any, a: Any, b: Any = None) -> bool:
@@ -169,6 +175,7 @@ class FlowManager:
         self._cancel_start: Callable[[], None] | None = None
         self._loops: dict[str, set[Callable[[str], None]]] = {}
         self._ha_started = False
+        self._fires: dict[str, deque[float]] = {}  # Zeitstempel der letzten Starts je Flow
 
     # ---- Lebenszyklus ----------------------------------------------------
     async def async_load(self) -> None:
@@ -229,6 +236,12 @@ class FlowManager:
     def _sanitize(self, flow: dict) -> dict:
         if not isinstance(flow, dict):
             raise ValueError("Flow muss ein Objekt sein")
+        if len(json.dumps(flow, default=str)) > MAX_FLOW_BYTES:
+            raise ValueError("Flow ist zu groß")
+        for key in ("nodes", "edges"):
+            items = flow.get(key) or []
+            if not isinstance(items, list) or not all(isinstance(i, dict) for i in items):
+                raise ValueError(f"„{key}“ muss eine Liste von Objekten sein")
         nodes: list[dict] = []
         seen: set[str] = set()
         for raw in flow.get("nodes") or []:
@@ -242,12 +255,18 @@ class FlowManager:
             cfg = raw.get("config") or {}
             if not isinstance(cfg, dict):
                 raise ValueError("Knoten-Konfiguration ungültig")
+            if ntype == "trigger_event":
+                etype = str(cfg.get("event_type") or "").strip()
+                if etype in FORBIDDEN_EVENT_TYPES:
+                    raise ValueError(
+                        f"Ereignistyp „{etype}“ ist nicht erlaubt (würde den Flow endlos selbst auslösen)"
+                    )
             nodes.append(
                 {
                     "id": nid,
                     "type": ntype,
-                    "x": float(raw.get("x") or 0),
-                    "y": float(raw.get("y") or 0),
+                    "x": to_float(raw.get("x")) or 0.0,
+                    "y": to_float(raw.get("y")) or 0.0,
                     "config": cfg,
                 }
             )
@@ -459,6 +478,11 @@ class FlowManager:
             event_type = str(cfg.get("event_type") or "").strip()
             if not event_type:
                 return None
+            if event_type in FORBIDDEN_EVENT_TYPES:
+                _LOGGER.warning(
+                    "Ereignis-Trigger %s: Ereignistyp %s ist nicht erlaubt", nid, event_type
+                )
+                return None
             wanted = cfg.get("event_data") or {}
             if isinstance(wanted, str):
                 try:
@@ -534,7 +558,19 @@ class FlowManager:
         return task
 
     @callback
-    def _fire(self, fid: str, nid: str, variables: dict[str, Any]) -> asyncio.Task:
+    def _fire(self, fid: str, nid: str, variables: dict[str, Any]) -> asyncio.Task | None:
+        # Schutz vor Endlosschleifen (Flow löst sich über Ereignisse selbst aus).
+        now = time.monotonic()
+        fires = self._fires.setdefault(fid, deque())
+        while fires and now - fires[0] > FIRE_WINDOW_SECONDS:
+            fires.popleft()
+        if len(fires) >= MAX_FIRES_PER_WINDOW:
+            _LOGGER.warning(
+                "Flow %s wird zu oft ausgelöst (>%d in %ds) – Start verworfen",
+                fid, MAX_FIRES_PER_WINDOW, FIRE_WINDOW_SECONDS,
+            )
+            return None
+        fires.append(now)
         # Löst ein Auslöser erneut aus, beenden laufende „Schleife bis …“-Bausteine dieses Flows.
         running = list(self._loops.get(fid, ()))
         # Der neue Lauf erfährt, ob vorher Schleifen liefen (z. B. für „Ein/Aus mit demselben Taster“).
