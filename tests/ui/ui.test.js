@@ -18,6 +18,12 @@ const assert = require('assert');
   const drop = (text, x, y) => p.locator('flowbuilder-panel .pitem', { hasText: text }).dragTo(cv, { targetPosition: { x, y } });
   const click = (sel, opt) => p.locator('flowbuilder-panel ' + sel, opt);
 
+  // 0b) Start auf dem Dashboard (leer) -> „Neuer Flow“ öffnet den Editor
+  assert.match(await click('.dash').innerText(), /Noch keine Flows/, 'leeres Dashboard');
+  assert.equal(await click('header').isVisible(), false, 'Editor ist zu Beginn nicht sichtbar');
+  await click('.dash button.primary').click();
+  assert.equal(await click('header').isVisible(), true, 'Editor sichtbar');
+
   // 1) Drag & Drop + Verbinden
   await drop('Gerät ändert Zustand', 80, 120);
   await drop('Splitter', 420, 100);
@@ -177,7 +183,7 @@ const assert = require('assert');
   assert.equal(await toSel.count() === 0 || !(await toSel.isVisible().catch(() => false)), true, 'mit Attribut: Textfeld statt Zustandsliste');
 
   // 0) Versionsanzeige (Editor und Integration gleich) und Warnung bei Abweichung
-  assert.match(await click('header .ver').innerText(), /^v0\.6\.0$/, 'Version sichtbar');
+  assert.match(await click('header .ver').innerText(), /^v0\.7\.0$/, 'Version sichtbar');
   const p2 = await b.newPage();
   await p2.goto('file://' + path.join(__dirname, 'page.html') + '?backend=0.9.9');
   await p2.waitForTimeout(300);
@@ -262,6 +268,31 @@ const assert = require('assert');
   assert.equal(await nodes.count(), 2, 'KI-Flow importiert (Standard-Ausgang out)');
   const prompt = await p.evaluate(() => document.querySelector('flowbuilder-panel')._aiPrompt());
   assert.ok(/"loop_until"/.test(prompt) && /"end"/.test(prompt) && /fromPort/.test(prompt) && !/"on" \(/.test(prompt), 'KI-Prompt listet die Bausteine');
+
+  // 16) Dashboard: Karten, Aktiv/Inaktiv, „läuft gerade“, Filter
+  await click('header button.back').click();
+  await p.waitForTimeout(300);
+  assert.equal(await click('.card').count(), 1, 'eine Karte');
+  const tileNum = (k) => click(`.tile[data-filter="${k}"] b`).innerText();
+  assert.equal(await tileNum('all'), '1');
+  const wasOn = await p.evaluate(() => window.saved[0].enabled);
+  assert.equal(await tileNum(wasOn ? 'on' : 'off'), '1');
+  assert.equal(await tileNum('run'), '0');
+  await p.evaluate(() => { window.running = [{ id: 'r1', started: new Date().toISOString(), trigger: {} }]; window.emit({ data: { flow_id: window.saved[0].id, node_id: '', status: 'started', run: 'r1' } }); });
+  await p.waitForTimeout(500);
+  assert.equal(await tileNum('run'), '1', 'läuft gerade gezählt');
+  assert.match(await click('.card .chip.run').innerText(), /läuft/);
+  await click('.tile[data-filter="run"]').click();
+  assert.equal(await click('.card').count(), 1);
+  await click('.tile[data-filter="off"]').click();
+  assert.equal(await click('.card').count(), wasOn ? 0 : 1, 'Filter Inaktiv');
+  await click('.tile[data-filter="all"]').click();
+  await click('.card .switch input').click();
+  await p.waitForTimeout(400);
+  assert.notEqual(await p.evaluate(() => window.saved[0].enabled), wasOn, 'Schalter in der Karte aktiviert/deaktiviert');
+  await click('.card button', { hasText: 'Bearbeiten' }).click();
+  assert.equal(await click('header').isVisible(), true, 'Bearbeiten öffnet den Editor');
+  assert.ok((await nodes.count()) > 0);
 
   await p.screenshot({ path: process.env.SHOT || path.join(require('os').tmpdir(), 'fb-ui.png') });
 

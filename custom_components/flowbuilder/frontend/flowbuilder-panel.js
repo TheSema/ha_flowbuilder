@@ -1,6 +1,6 @@
 /* Flow Builder – grafischer Drag-&-Drop-Editor (ohne Build-Schritt, reines Web Component) */
 
-const FRONTEND_VERSION = '0.6.0';
+const FRONTEND_VERSION = '0.7.0';
 
 const h = (tag, attrs = {}, ...kids) => {
   const el = document.createElement(tag);
@@ -365,6 +365,23 @@ svg.edges path.tmp{stroke:var(--fb-accent);stroke-dasharray:6 4}
 .imp-drop{border:2px dashed var(--divider-color,#bbb);border-radius:10px;padding:18px;text-align:center;cursor:pointer;display:flex;gap:8px;align-items:center;justify-content:center}
 .imp-drop.over{border-color:var(--primary-color,#03a9f4);background:rgba(3,169,244,.08)}
 .imp-text{width:100%;box-sizing:border-box;font-family:monospace;font-size:12px}
+.dashview header,.dashview .main{display:none}
+.app:not(.dashview) .dash{display:none}
+.dash{flex:1;overflow:auto;padding:16px 20px;display:flex;flex-direction:column;gap:14px}
+.dtop{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.dtop h1{font-size:20px;margin:0}.dsearch{width:180px!important}
+.tiles{display:flex;gap:10px;flex-wrap:wrap}
+.tile{border:1px solid var(--fb-line);background:var(--fb-card);border-radius:12px;padding:10px 18px;min-width:120px;cursor:pointer;display:flex;flex-direction:column;align-items:flex-start;color:var(--fb-text)}
+.tile b{font-size:26px}.tile span{font-size:12px;color:var(--fb-sub)}.tile.sel{border-color:var(--fb-accent);box-shadow:0 0 0 1px var(--fb-accent)}
+.tile.on b{color:#10b981}.tile.off b{color:var(--fb-sub)}.tile.run b{color:#f59e0b}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:12px}
+.card{background:var(--fb-card);border:1px solid var(--fb-line);border-radius:12px;padding:14px;display:flex;flex-direction:column;gap:6px}
+.card.inactive{opacity:.72}.card.running{border-color:#f59e0b;box-shadow:0 0 0 1px #f59e0b}
+.chead{display:flex;justify-content:space-between;align-items:center;gap:8px}.cname{font-size:16px;overflow:hidden;text-overflow:ellipsis}
+.cstat{display:flex;gap:6px;flex-wrap:wrap}.chip{font-size:12px;border-radius:12px;padding:2px 10px;background:var(--fb-bg);border:1px solid var(--fb-line)}
+.chip.on{color:#10b981;border-color:#10b981}.chip.run{color:#b45309;border-color:#f59e0b;animation:fbpulse 1.4s infinite}.chip.wait{color:#6366f1;border-color:#6366f1}
+@keyframes fbpulse{50%{opacity:.45}}
+.csub{font-size:12.5px;color:var(--fb-sub)}.cact{display:flex;gap:6px;margin-top:6px}
+.dempty{text-align:center;color:var(--fb-sub);padding:60px 0}
 .bad{border-color:#e53935!important}
 .empty{color:var(--fb-sub);text-align:center;margin-top:40px;font-size:14px}
 .zoom{position:absolute;right:12px;bottom:12px;display:flex;flex-direction:column;gap:4px}
@@ -423,6 +440,7 @@ class FlowBuilderPanel extends HTMLElement {
   set panel(p) { this._panel = p; this._renderVersion(); }
   _renderVersion() {
     if (!this.$ver) return;
+    const sync = () => { this.$ver2.textContent = this.$ver.textContent; this.$ver2.title = this.$ver.title; this.$ver2.style.color = this.$ver.style.color; };
     const backend = this._panel && this._panel.config && this._panel.config.version;
     this.$ver.textContent = `v${FRONTEND_VERSION}`;
     this.$ver.title = 'Version des Editors';
@@ -431,6 +449,7 @@ class FlowBuilderPanel extends HTMLElement {
       this.$ver.textContent = `⚠ Editor v${FRONTEND_VERSION}, Integration v${backend} – Seite neu laden (Strg+F5)`;
       this.$ver.style.color = '#e53935';
     }
+    sync();
   }
 
   disconnectedCallback() {
@@ -444,7 +463,8 @@ class FlowBuilderPanel extends HTMLElement {
     document.addEventListener('keydown', this._onKey);
     this._unsubEvents = this._hass.connection.subscribeEvents((ev) => this._onEvent(ev.data), 'flowbuilder_event');
     await this._loadFlows();
-    if (this.flows.length) this._openFlow(this.flows[0].id); else this._newFlow();
+    this._newFlow();
+    await this._showDash();
   }
 
   /* ---------------- Daten ---------------- */
@@ -468,6 +488,7 @@ class FlowBuilderPanel extends HTMLElement {
   }
   _confirmDiscard() { return !this.dirty || confirm('Ungespeicherte Änderungen verwerfen?'); }
   _afterFlowChange() {
+    this._setView('editor');
     this.$name.value = this.flow.name;
     this.$enabled.checked = this.flow.enabled;
     this._renderFlowSelect(); this._renderAll(); this._histReset(); this._status(); this._refreshRuns();
@@ -507,7 +528,7 @@ class FlowBuilderPanel extends HTMLElement {
     if (!confirm(`Flow „${this.flow.name}“ wirklich löschen?`)) return;
     await this._hass.callWS({ type: 'flowbuilder/delete', flow_id: this.flow.id });
     this.dirty = false; await this._loadFlows();
-    if (this.flows.length) this._openFlow(this.flows[0].id); else this._newFlow();
+    this._newFlow(); await this._showDash();
   }
   async _run() {
     if (this.dirty || !this.flow.id) { if (!(await this._save())) return; }
@@ -518,6 +539,7 @@ class FlowBuilderPanel extends HTMLElement {
 
   /* ---------------- Live-Ereignisse ---------------- */
   _onEvent(d) {
+    if (d.status === 'started' || d.status === 'finished') this._dashSoon();
     if (!this.flow || d.flow_id !== this.flow.id) return;
     if (d.status === 'finished') { this._refreshRuns(); return; }
     const el = this.$world.querySelector(`[data-id="${d.node_id}"]`);
@@ -561,12 +583,14 @@ class FlowBuilderPanel extends HTMLElement {
     this.$select = h('select', { onChange: (e) => (e.target.value === '__new' ? this._newFlow() : this._openFlow(e.target.value)) });
     this.$status = h('span', { class: 'status' });
     this.$ver = h('span', { class: 'ver' });
+    this.$ver2 = h('span', { class: 'ver' });
     this.$undo = h('button', { class: 'btn', title: 'Rückgängig (Strg+Z)', onClick: () => this._undo() }, h('ha-icon', { icon: 'mdi:undo' }));
     this.$redo = h('button', { class: 'btn', title: 'Wiederholen (Strg+Y)', onClick: () => this._redo() }, h('ha-icon', { icon: 'mdi:redo' }));
     this.$tpl = h('select', { title: 'Mit einer Vorlage starten', onChange: (e) => { const k = e.target.value; e.target.value = ''; if (k) this._useTemplate(k); } },
       h('option', { value: '' }, 'Vorlage …'), ...Object.entries(TEMPLATES).map(([k, t]) => h('option', { value: k }, t.label)));
     this.$file = h('input', { type: 'file', accept: '.json,application/json', style: 'display:none', onChange: (e) => this._import(e.target.files[0], e.target) });
     const header = h('header', {},
+      h('button', { class: 'btn back', title: 'Zurück zur Übersicht', onClick: () => this._showDash() }, h('ha-icon', { icon: 'mdi:view-dashboard-outline' }), 'Übersicht'),
       h('h1', {}, 'Flow Builder'), this.$ver, this.$select, this.$name,
       h('label', { class: 'switch' }, this.$enabled, 'Aktiv'), this.$undo, this.$redo, this.$tpl,
       h('button', { class: 'btn', title: 'Flow als Datei exportieren', onClick: () => this._export() }, h('ha-icon', { icon: 'mdi:export' })),
@@ -590,7 +614,8 @@ class FlowBuilderPanel extends HTMLElement {
         h('button', { class: 'btn', onClick: () => this._zoomBy(1 / 1.2) }, '−'),
         h('button', { class: 'btn', title: 'Alles anzeigen', onClick: () => this._fit() }, '⤢')));
     this.$inspector = h('div', { class: 'inspector' });
-    root.append(h('div', { class: 'app' }, h('div', { class: 'warn' }, '⚠️ Mit KI „vibe coded“ und nicht von Menschen geprüft – Nutzung auf eigene Gefahr. Keine sicherheitskritischen Abläufe damit bauen.'), header, h('div', { class: 'main' }, this.$palette, this.$canvas, this.$inspector)));
+    this.$dash = h('div', { class: 'dash' });
+    root.append(h('div', { class: 'app dashview' }, h('div', { class: 'warn' }, '⚠️ Mit KI „vibe coded“ und nicht von Menschen geprüft – Nutzung auf eigene Gefahr. Keine sicherheitskritischen Abläufe damit bauen.'), header, this.$dash, h('div', { class: 'main' }, this.$palette, this.$canvas, this.$inspector)));
     this._buildPalette();
     this._bindCanvas();
     this._renderVersion();
@@ -971,6 +996,88 @@ class FlowBuilderPanel extends HTMLElement {
       const issues = this._issues(node);
       b.style.display = issues.length ? 'inline-block' : 'none'; b.title = issues.join('\n');
     }
+  }
+
+
+  /* ---------------- Dashboard (Übersicht) ---------------- */
+  _setView(v) {
+    this._view = v;
+    const app = this.shadowRoot.querySelector('.app');
+    if (app) app.classList.toggle('dashview', v === 'dash');
+  }
+  async _showDash() {
+    if (this._view === 'editor' && !this._confirmDiscard()) return;
+    this.dirty = false;
+    this._setView('dash');
+    await this._refreshDash();
+  }
+  _dashSoon() {
+    if (this._view !== 'dash') return;
+    clearTimeout(this._dt);
+    this._dt = setTimeout(() => this._refreshDash(), 250);
+  }
+  async _refreshDash() {
+    try {
+      const [flows, ov] = await Promise.all([this._hass.callWS({ type: 'flowbuilder/flows' }), this._hass.callWS({ type: 'flowbuilder/overview' })]);
+      this.flows = flows;
+      this._ov = Object.fromEntries(ov.map((o) => [o.flow_id, o]));
+      this._renderFlowSelect();
+    } catch (e) { this._dashError = e.message || String(e); }
+    this._renderDash();
+  }
+  _renderDash() {
+    if (this._view !== 'dash') return;
+    const ov = this._ov || {};
+    const filter = this._dashFilter || 'all';
+    const q = (this._dashQuery || '').toLowerCase();
+    const st = (f) => ({ running: (ov[f.id] && ov[f.id].running.length) || 0, enabled: !!f.enabled });
+    const counts = { all: this.flows.length, on: 0, off: 0, run: 0 };
+    this.flows.forEach((f) => { const s = st(f); if (s.enabled) counts.on++; else counts.off++; if (s.running) counts.run++; });
+    const shown = this.flows.filter((f) => {
+      const s = st(f);
+      if (q && !f.name.toLowerCase().includes(q)) return false;
+      return filter === 'all' || (filter === 'on' && s.enabled) || (filter === 'off' && !s.enabled) || (filter === 'run' && s.running);
+    });
+    const tile = (key, label, n, cls) => h('button', { class: `tile ${cls} ${filter === key ? 'sel' : ''}`, 'data-filter': key, onClick: () => { this._dashFilter = key; this._renderDash(); } }, h('b', {}, String(n)), h('span', {}, label));
+    const tpl = h('select', { title: 'Mit einer Vorlage starten', onChange: (e) => { const k = e.target.value; e.target.value = ''; if (k) this._useTemplate(k); } },
+      h('option', { value: '' }, 'Vorlage …'), ...Object.entries(TEMPLATES).map(([k, t]) => h('option', { value: k }, t.label)));
+    const search = h('input', { type: 'text', placeholder: 'Suchen …', class: 'dsearch', onInput: (e) => { this._dashQuery = e.target.value; this._renderDash(); const el = this.$dash.querySelector('.dsearch'); el.focus(); el.setSelectionRange(el.value.length, el.value.length); } });
+    search.value = this._dashQuery || '';
+    const top = h('div', { class: 'dtop' },
+      h('h1', {}, 'Flow Builder'), this.$ver2, h('span', { class: 'sp' }), search, tpl,
+      h('button', { class: 'btn', onClick: () => this._importDialog() }, h('ha-icon', { icon: 'mdi:import' }), 'Import (.json)'),
+      h('button', { class: 'btn primary', onClick: () => this._newFlow() }, h('ha-icon', { icon: 'mdi:plus' }), 'Neuer Flow'));
+    const tiles = h('div', { class: 'tiles' }, tile('all', 'Flows', counts.all, ''), tile('on', 'Aktiv', counts.on, 'on'), tile('off', 'Inaktiv', counts.off, 'off'), tile('run', 'Laufen gerade', counts.run, 'run'));
+    const body = !this.flows.length
+      ? h('div', { class: 'dempty' }, h('ha-icon', { icon: 'mdi:graph-outline' }), h('p', {}, 'Noch keine Flows. Lege mit „Neuer Flow“ los, wähle eine Vorlage oder importiere eine .json-Datei.'))
+      : shown.length ? h('div', { class: 'cards' }, ...shown.map((f) => this._dashCard(f, ov[f.id])))
+        : h('div', { class: 'dempty' }, h('p', {}, 'Keine Flows für diesen Filter.'));
+    this.$dash.replaceChildren(top, tiles, this._dashError ? h('div', { class: 'err-t' }, this._dashError) : null, body);
+  }
+  _dashCard(f, o) {
+    o = o || { running: [], waiting: 0, last: null };
+    const run = o.running.length;
+    const triggers = f.nodes.filter((n) => isTrigger(n.type)).map((n) => { const d = typeDef(n.type); return `${d.label}: ${d.summary ? d.summary(n.config) : ''}`; });
+    const time = (iso) => new Date(iso).toLocaleString([], { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+    const sw = h('input', { type: 'checkbox', title: f.enabled ? 'Deaktivieren' : 'Aktivieren', onChange: async (e) => {
+      try { await this._hass.callWS({ type: 'flowbuilder/enable', flow_id: f.id, enabled: e.target.checked }); } catch (err) { alert('Fehler: ' + (err.message || err.code)); }
+      this._refreshDash();
+    } });
+    sw.checked = !!f.enabled;
+    const stat = h('div', { class: 'cstat' },
+      h('span', { class: `chip ${f.enabled ? 'on' : 'off'}` }, f.enabled ? 'Aktiv' : 'Inaktiv'),
+      run ? h('span', { class: 'chip run', title: o.running.map((r) => 'seit ' + time(r.started)).join(', ') }, `● läuft${run > 1 ? ` (${run}×)` : ''}`) : null,
+      o.waiting ? h('span', { class: 'chip wait', title: 'Pausiert (Warten ab 30 Sek. übersteht Neustarts)' }, `⏳ ${o.waiting} wartend`) : null);
+    const last = o.last ? h('div', { class: 'csub' }, 'Letzter Lauf: ', time(o.last.started), ' · ', h('span', { class: o.last.status === 'ok' ? 'ok-t' : o.last.status === 'error' ? 'err-t' : '' }, o.last.status)) : h('div', { class: 'csub' }, 'Noch nie gelaufen');
+    return h('div', { class: `card ${run ? 'running' : ''} ${f.enabled ? '' : 'inactive'}`, 'data-flow': f.id },
+      h('div', { class: 'chead' }, h('b', { class: 'cname' }, f.name), h('label', { class: 'switch', title: 'Aktiv' }, sw)),
+      stat,
+      h('div', { class: 'csub' }, triggers.length ? triggers.map((t) => h('div', {}, '⚡ ' + t)) : '⚠ Kein Auslöser'),
+      h('div', { class: 'csub' }, `${f.nodes.length} Bausteine`),
+      last,
+      h('div', { class: 'cact' },
+        h('button', { class: 'btn', onClick: () => this._openFlow(f.id) }, h('ha-icon', { icon: 'mdi:pencil' }), 'Bearbeiten'),
+        h('button', { class: 'btn', title: 'Jetzt ausführen', onClick: async () => { await this._hass.callWS({ type: 'flowbuilder/run', flow_id: f.id }); } }, h('ha-icon', { icon: 'mdi:play' }))));
   }
 
   /* ---------------- Vorlagen, Export, Import ---------------- */

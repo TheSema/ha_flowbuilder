@@ -30,6 +30,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     websocket_api.async_register_command(hass, ws_enable)
     websocket_api.async_register_command(hass, ws_run)
     websocket_api.async_register_command(hass, ws_runs)
+    websocket_api.async_register_command(hass, ws_overview)
 
     frontend_dir = os.path.join(os.path.dirname(__file__), "frontend")
     if not hass.data.get(_STATIC_KEY):
@@ -166,3 +167,10 @@ async def ws_runs(hass, connection, msg):
         if msg.get("flow_id") in (None, r["flow_id"])
     ]
     connection.send_result(msg["id"], runs)
+
+
+@websocket_api.websocket_command({vol.Required("type"): "flowbuilder/overview"})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_overview(hass, connection, msg):
+    connection.send_result(msg["id"], _mgr(hass).async_overview())

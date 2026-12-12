@@ -31,10 +31,13 @@ const hass = {
     if (m.type === 'flowbuilder/flows') return window.saved;
     if (m.type === 'flowbuilder/save') { const f = { ...m.flow, id: m.flow.id || 'abc' }; window.saved = [f]; return f; }
     if (m.type === 'flowbuilder/runs') return window.runs;
+    if (m.type === 'flowbuilder/overview') return window.saved.map((f) => ({ flow_id: f.id, enabled: f.enabled, running: window.running || [], waiting: 0, last: null }));
+    if (m.type === 'flowbuilder/enable') { window.saved.forEach((f) => { if (f.id === m.flow_id) f.enabled = m.enabled; }); return window.saved[0]; }
+    if (m.type === 'flowbuilder/run') { window.ranFlow = m.flow_id; return { started: 1 }; }
     return { started: 1 };
   },
 };
 const el = document.querySelector('flowbuilder-panel');
-el.panel = { config: { version: new URLSearchParams(location.search).get('backend') || '0.6.0' } };
+el.panel = { config: { version: new URLSearchParams(location.search).get('backend') || '0.7.0' } };
 el.hass = hass;
 </script></body></html>

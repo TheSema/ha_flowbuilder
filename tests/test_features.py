@@ -5,6 +5,7 @@ from homeassistant.components.switch import DOMAIN as SWITCH
 from homeassistant.helpers import entity_registry as er
 from homeassistant.core import HomeAssistant
 from pytest_homeassistant_custom_component.common import (
+    async_capture_events,
     async_fire_time_changed,
     async_mock_service,
 )
@@ -491,3 +492,26 @@ async def test_end_after_cancel_by_save_still_reports_cancel(hass, manager):
     assert manager.runs[0]["status"] == "cancelled"
     assert not manager.pending
 
+
+
+# ---- Dashboard-Übersicht --------------------------------------------------
+async def test_overview_shows_running_and_last(hass, manager, freezer):
+    await manager.async_save_flow(
+        flow(
+            [node("t", "trigger_manual"), node("d", "delay", amount=10, unit="seconds")],
+            [edge("t", "d")],
+            enabled=False,
+        )
+    )
+    f = next(iter(manager.flows.values()))
+    ov = manager.async_overview()
+    assert ov[0]["running"] == [] and ov[0]["last"] is None and ov[0]["enabled"] is False
+    events = async_capture_events(hass, "flowbuilder_event")
+    manager.async_run_flow(f)
+    await settle(hass)
+    ov = manager.async_overview()
+    assert len(ov[0]["running"]) == 1
+    assert any(e.data["status"] == "started" for e in events)
+    await advance(hass, freezer, 11)
+    ov = manager.async_overview()
+    assert ov[0]["running"] == [] and ov[0]["last"]["status"] == "ok"

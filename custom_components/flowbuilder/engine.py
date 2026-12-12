@@ -161,6 +161,7 @@ class FlowManager:
         self._pending_store: Store = Store(hass, 1, PENDING_KEY)
         self.flows: dict[str, dict] = {}
         self.runs: deque[dict] = deque(maxlen=MAX_RUN_LOG)
+        self._active: dict[str, dict] = {}  # gerade laufende Läufe (Lauf-ID -> Protokolleintrag)
         self.pending: dict[str, dict] = {}
         self._unsubs: dict[str, list[Callable[[], None]]] = {}
         self._tasks: dict[str, set[asyncio.Task]] = {}
@@ -309,6 +310,34 @@ class FlowManager:
             if flow["name"].lower() == ident.lower():
                 return flow
         return None
+
+    def async_overview(self) -> list[dict]:
+        """Für das Dashboard: je Flow die laufenden Läufe und der letzte beendete Lauf."""
+        out = []
+        for fid, flow in self.flows.items():
+            running = [
+                {"id": r["id"], "started": r["started"], "trigger": r.get("trigger")}
+                for r in self._active.values()
+                if r["flow_id"] == fid
+            ]
+            last = next(
+                (
+                    {"started": r["started"], "status": r["status"]}
+                    for r in self.runs
+                    if r["flow_id"] == fid and r["id"] not in self._active
+                ),
+                None,
+            )
+            out.append(
+                {
+                    "flow_id": fid,
+                    "enabled": bool(flow.get("enabled")),
+                    "running": running,
+                    "waiting": sum(1 for p in self.pending.values() if p.get("flow_id") == fid),
+                    "last": last,
+                }
+            )
+        return out
 
     # ---- Trigger ---------------------------------------------------------
     def _disarm(self, fid: str) -> None:
@@ -560,6 +589,8 @@ class FlowManager:
             "steps": [],
         }
         self.runs.appendleft(record)
+        self._active[record["id"]] = record
+        self._emit(fid, "", "started", run=record["id"])
         run = _Run(flow, record)
         if announce:
             self._emit(fid, start, "done", ports=["out"])
@@ -582,6 +613,7 @@ class FlowManager:
             record["status"] = "error"
             record["error"] = str(err)
         finally:
+            self._active.pop(record["id"], None)
             self._save_runs()
             self._emit(fid, "", "finished", run=record["id"], run_status=record["status"])
 
