@@ -426,6 +426,39 @@ class FlowManager:
 
             return _unsub
 
+        if ntype == "trigger_event":
+            event_type = str(cfg.get("event_type") or "").strip()
+            if not event_type:
+                return None
+            wanted = cfg.get("event_data") or {}
+            if isinstance(wanted, str):
+                try:
+                    wanted = json.loads(wanted) if wanted.strip() else {}
+                except ValueError:
+                    _LOGGER.warning("Ereignis-Trigger %s: Ereignisdaten sind kein gültiges JSON", nid)
+                    return None
+            if not isinstance(wanted, dict):
+                return None
+
+            def _contains(have: Any, want: Any) -> bool:
+                if isinstance(want, dict):
+                    return isinstance(have, dict) and all(
+                        k in have and _contains(have[k], v) for k, v in want.items()
+                    )
+                return have == want or str(have) == str(want)
+
+            @callback
+            def _on_event(event: Event) -> None:
+                if not _contains(dict(event.data), wanted):
+                    return
+                self._fire(
+                    fid,
+                    nid,
+                    {"trigger": {"platform": "event", "event_type": event.event_type, "event": {"event_type": event.event_type, "data": dict(event.data)}}},
+                )
+
+            return hass.bus.async_listen(event_type, _on_event)
+
         if ntype == "trigger_time":
             at = parse_time(cfg.get("time"), "07:00:00")
             weekdays = {int(d) for d in cfg.get("weekdays") or range(7)}
@@ -474,7 +507,10 @@ class FlowManager:
     @callback
     def _fire(self, fid: str, nid: str, variables: dict[str, Any]) -> asyncio.Task:
         # Löst ein Auslöser erneut aus, beenden laufende „Schleife bis …“-Bausteine dieses Flows.
-        for stop in list(self._loops.get(fid, ())):
+        running = list(self._loops.get(fid, ()))
+        # Der neue Lauf erfährt, ob vorher Schleifen liefen (z. B. für „Ein/Aus mit demselben Taster“).
+        variables = {**variables, "loops_were_running": len(running)}
+        for stop in running:
             stop("retrigger")
         return self._spawn(
             fid, self._run(fid, nid, variables), f"flowbuilder {fid}/{nid}"

@@ -177,7 +177,7 @@ const assert = require('assert');
   assert.equal(await toSel.count() === 0 || !(await toSel.isVisible().catch(() => false)), true, 'mit Attribut: Textfeld statt Zustandsliste');
 
   // 0) Versionsanzeige (Editor und Integration gleich) und Warnung bei Abweichung
-  assert.match(await click('header .ver').innerText(), /^v0\.5\.1$/, 'Version sichtbar');
+  assert.match(await click('header .ver').innerText(), /^v0\.6\.0$/, 'Version sichtbar');
   const p2 = await b.newPage();
   await p2.goto('file://' + path.join(__dirname, 'page.html') + '?backend=0.9.9');
   await p2.waitForTimeout(300);
@@ -262,6 +262,12 @@ const assert = require('assert');
   assert.equal(await nodes.count(), 2, 'KI-Flow importiert (Standard-Ausgang out)');
   const prompt = await p.evaluate(() => document.querySelector('flowbuilder-panel')._aiPrompt());
   assert.ok(/"loop_until"/.test(prompt) && /"end"/.test(prompt) && /fromPort/.test(prompt) && !/"on" \(/.test(prompt), 'KI-Prompt listet die Bausteine');
+
+  // 15) Beispiel „Alarmschaltung“ lässt sich importieren, Ereignis-Trigger ist gültig
+  await p.locator('flowbuilder-panel input[type=file]').setInputFiles(path.join(__dirname, '..', '..', 'examples', 'alarmschaltung.json'));
+  await p.waitForTimeout(300);
+  assert.equal(await nodes.count(), 23, 'Alarmschaltung importiert');
+  assert.equal(await p.evaluate(() => document.querySelector('flowbuilder-panel').flow.name), 'Alarmschaltung');
 
   await p.screenshot({ path: process.env.SHOT || path.join(require('os').tmpdir(), 'fb-ui.png') });
 

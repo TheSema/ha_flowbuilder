@@ -36,6 +36,7 @@ Zeitsteuerung, Schleifen und allen Geräten deiner Home-Assistant-Installation.
 | Gruppe | Baustein | Zweck |
 |---|---|---|
 | Auslöser | Gerät ändert Zustand | Zustand **oder Attribut**, optional von/zu-Wert, **Schwelle** (über/unter, löst beim Überschreiten aus) und „halten für X Sek.“ |
+| | **Ereignis (Event)** | startet bei einem HA-Ereignis, z. B. Tastendruck eines Zigbee-Buttons (`zha_event` mit Daten wie `{"press_type": 2}`); `{{ trigger.event.data }}` im Ablauf |
 | | Uhrzeit | feste Uhrzeit an gewählten Wochentagen |
 | | Wiederholung | alle N Sekunden/Minuten/Stunden |
 | | Sonnenauf-/untergang | mit Versatz in Minuten |
@@ -68,3 +69,10 @@ pip install pytest-homeassistant-custom-component home-assistant-frontend
 pytest                                   # Backend gegen echtes Home Assistant
 npm install --no-save playwright && node tests/ui/ui.test.js   # Editor im Browser (simuliertes HA)
 ```
+
+
+## Beispiel: Alarmschaltung
+
+`examples/alarmschaltung.json` (über „Import“ laden): Ein Tastendruck (Ereignis `zha_event`, Daten `{"press_type": 2}`) schaltet die Überwachung ein: 30 Sekunden Verzögerung, danach wird dauerhaft gemeldet, sobald „Sensor Tür“, „Sensor Fenster“, „Bewegungsmelder Gr.“ oder „Bewegungsmelder Kl.“ auf `on` springt – mit Name des Sensors und Uhrzeit. Derselbe Tastendruck schaltet die Überwachung wieder aus (auch während der 30 Sekunden und nach einem Alarm). Nach dem Import: Ereignistyp, Sensoren und Benachrichtigungsdienst an dein System anpassen.
+
+Im Ablauf steht `{{ loops_were_running }}` zur Verfügung: Anzahl der Schleifen, die beim erneuten Auslösen noch liefen – so lässt sich ein Taster als Ein/Aus-Schalter nutzen.

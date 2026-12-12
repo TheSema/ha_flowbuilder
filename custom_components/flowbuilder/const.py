@@ -22,6 +22,7 @@ TRIGGER_TYPES = {
     "trigger_time",
     "trigger_interval",
     "trigger_sun",
+    "trigger_event",
     "trigger_manual",
 }
 NODE_TYPES = TRIGGER_TYPES | {

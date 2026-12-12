@@ -1,0 +1,437 @@
+{
+  "format": "flowbuilder",
+  "version": 1,
+  "name": "Alarmschaltung",
+  "nodes": [
+    {
+      "id": "t",
+      "type": "trigger_event",
+      "x": 40,
+      "y": 300,
+      "config": {
+        "event_type": "zha_event",
+        "event_data": "{\"press_type\": 2}"
+      }
+    },
+    {
+      "id": "chk",
+      "type": "split",
+      "x": 340,
+      "y": 300,
+      "config": {
+        "source": "template",
+        "entity_id": "",
+        "attribute": "",
+        "template": "{{ 'ja' if loops_were_running | int(0) > 0 else 'nein' }}",
+        "mode": "first",
+        "cases": [
+          {
+            "id": "aktiv",
+            "label": "Lief bereits",
+            "op": "eq",
+            "value": "ja",
+            "value2": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "off",
+      "type": "action_notify",
+      "x": 660,
+      "y": 140,
+      "config": {
+        "service": "persistent_notification.create",
+        "title": "Alarmschaltung",
+        "message": "Alarmschaltung deaktiviert"
+      }
+    },
+    {
+      "id": "end",
+      "type": "end",
+      "x": 960,
+      "y": 140,
+      "config": {
+        "scope": "branch",
+        "reason": "Deaktiviert"
+      }
+    },
+    {
+      "id": "loop",
+      "type": "loop_until",
+      "x": 660,
+      "y": 420,
+      "config": {
+        "interval_seconds": 3600,
+        "conditions": [
+          {
+            "id": "retrig",
+            "type": "retrigger",
+            "label": "Taster erneut"
+          }
+        ],
+        "interrupt": true,
+        "done_on_retrigger": false
+      }
+    },
+    {
+      "id": "wait",
+      "type": "delay",
+      "x": 960,
+      "y": 420,
+      "config": {
+        "amount": 30,
+        "unit": "seconds"
+      }
+    },
+    {
+      "id": "arm",
+      "type": "action_notify",
+      "x": 1240,
+      "y": 420,
+      "config": {
+        "service": "persistent_notification.create",
+        "title": "Alarmschaltung",
+        "message": "Alarmschaltung scharf – Überwachung läuft"
+      }
+    },
+    {
+      "id": "l_tuer",
+      "type": "loop_until",
+      "x": 1520,
+      "y": 40,
+      "config": {
+        "interval_seconds": 1,
+        "conditions": [
+          {
+            "id": "retrig",
+            "type": "retrigger",
+            "label": "Taster erneut"
+          }
+        ],
+        "interrupt": true,
+        "done_on_retrigger": false
+      }
+    },
+    {
+      "id": "w_tuer",
+      "type": "wait_state",
+      "x": 1820,
+      "y": 40,
+      "config": {
+        "entity_id": "binary_sensor.sensor_tur",
+        "to": "on",
+        "timeout_seconds": 0
+      }
+    },
+    {
+      "id": "n_tuer",
+      "type": "action_notify",
+      "x": 2120,
+      "y": 40,
+      "config": {
+        "service": "persistent_notification.create",
+        "title": "🚨 Alarm",
+        "message": "🚨 Sensor Tür hat geöffnet (um {{ now().strftime('%H:%M:%S') }})"
+      }
+    },
+    {
+      "id": "o_tuer",
+      "type": "wait_state",
+      "x": 2420,
+      "y": 40,
+      "config": {
+        "entity_id": "binary_sensor.sensor_tur",
+        "to": "off",
+        "timeout_seconds": 0
+      }
+    },
+    {
+      "id": "l_fenster",
+      "type": "loop_until",
+      "x": 1520,
+      "y": 230,
+      "config": {
+        "interval_seconds": 1,
+        "conditions": [
+          {
+            "id": "retrig",
+            "type": "retrigger",
+            "label": "Taster erneut"
+          }
+        ],
+        "interrupt": true,
+        "done_on_retrigger": false
+      }
+    },
+    {
+      "id": "w_fenster",
+      "type": "wait_state",
+      "x": 1820,
+      "y": 230,
+      "config": {
+        "entity_id": "binary_sensor.sensor_fenster",
+        "to": "on",
+        "timeout_seconds": 0
+      }
+    },
+    {
+      "id": "n_fenster",
+      "type": "action_notify",
+      "x": 2120,
+      "y": 230,
+      "config": {
+        "service": "persistent_notification.create",
+        "title": "🚨 Alarm",
+        "message": "🚨 Sensor Fenster hat geöffnet (um {{ now().strftime('%H:%M:%S') }})"
+      }
+    },
+    {
+      "id": "o_fenster",
+      "type": "wait_state",
+      "x": 2420,
+      "y": 230,
+      "config": {
+        "entity_id": "binary_sensor.sensor_fenster",
+        "to": "off",
+        "timeout_seconds": 0
+      }
+    },
+    {
+      "id": "l_bwg",
+      "type": "loop_until",
+      "x": 1520,
+      "y": 420,
+      "config": {
+        "interval_seconds": 1,
+        "conditions": [
+          {
+            "id": "retrig",
+            "type": "retrigger",
+            "label": "Taster erneut"
+          }
+        ],
+        "interrupt": true,
+        "done_on_retrigger": false
+      }
+    },
+    {
+      "id": "w_bwg",
+      "type": "wait_state",
+      "x": 1820,
+      "y": 420,
+      "config": {
+        "entity_id": "binary_sensor.bewegungsmelder_gr",
+        "to": "on",
+        "timeout_seconds": 0
+      }
+    },
+    {
+      "id": "n_bwg",
+      "type": "action_notify",
+      "x": 2120,
+      "y": 420,
+      "config": {
+        "service": "persistent_notification.create",
+        "title": "🚨 Alarm",
+        "message": "🚨 Bewegungsmelder Gr. hat Bewegung erkannt (um {{ now().strftime('%H:%M:%S') }})"
+      }
+    },
+    {
+      "id": "o_bwg",
+      "type": "wait_state",
+      "x": 2420,
+      "y": 420,
+      "config": {
+        "entity_id": "binary_sensor.bewegungsmelder_gr",
+        "to": "off",
+        "timeout_seconds": 0
+      }
+    },
+    {
+      "id": "l_bwk",
+      "type": "loop_until",
+      "x": 1520,
+      "y": 610,
+      "config": {
+        "interval_seconds": 1,
+        "conditions": [
+          {
+            "id": "retrig",
+            "type": "retrigger",
+            "label": "Taster erneut"
+          }
+        ],
+        "interrupt": true,
+        "done_on_retrigger": false
+      }
+    },
+    {
+      "id": "w_bwk",
+      "type": "wait_state",
+      "x": 1820,
+      "y": 610,
+      "config": {
+        "entity_id": "binary_sensor.bewegungsmelder_kl",
+        "to": "on",
+        "timeout_seconds": 0
+      }
+    },
+    {
+      "id": "n_bwk",
+      "type": "action_notify",
+      "x": 2120,
+      "y": 610,
+      "config": {
+        "service": "persistent_notification.create",
+        "title": "🚨 Alarm",
+        "message": "🚨 Bewegungsmelder Kl. hat Bewegung erkannt (um {{ now().strftime('%H:%M:%S') }})"
+      }
+    },
+    {
+      "id": "o_bwk",
+      "type": "wait_state",
+      "x": 2420,
+      "y": 610,
+      "config": {
+        "entity_id": "binary_sensor.bewegungsmelder_kl",
+        "to": "off",
+        "timeout_seconds": 0
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "e0",
+      "from": "t",
+      "fromPort": "out",
+      "to": "chk"
+    },
+    {
+      "id": "e1",
+      "from": "chk",
+      "fromPort": "aktiv",
+      "to": "off"
+    },
+    {
+      "id": "e2",
+      "from": "off",
+      "fromPort": "out",
+      "to": "end"
+    },
+    {
+      "id": "e3",
+      "from": "chk",
+      "fromPort": "else",
+      "to": "loop"
+    },
+    {
+      "id": "e4",
+      "from": "loop",
+      "fromPort": "each",
+      "to": "wait"
+    },
+    {
+      "id": "e5",
+      "from": "wait",
+      "fromPort": "out",
+      "to": "arm"
+    },
+    {
+      "id": "e6",
+      "from": "arm",
+      "fromPort": "out",
+      "to": "l_tuer"
+    },
+    {
+      "id": "e7",
+      "from": "l_tuer",
+      "fromPort": "each",
+      "to": "w_tuer"
+    },
+    {
+      "id": "e8",
+      "from": "w_tuer",
+      "fromPort": "out",
+      "to": "n_tuer"
+    },
+    {
+      "id": "e9",
+      "from": "n_tuer",
+      "fromPort": "out",
+      "to": "o_tuer"
+    },
+    {
+      "id": "e10",
+      "from": "arm",
+      "fromPort": "out",
+      "to": "l_fenster"
+    },
+    {
+      "id": "e11",
+      "from": "l_fenster",
+      "fromPort": "each",
+      "to": "w_fenster"
+    },
+    {
+      "id": "e12",
+      "from": "w_fenster",
+      "fromPort": "out",
+      "to": "n_fenster"
+    },
+    {
+      "id": "e13",
+      "from": "n_fenster",
+      "fromPort": "out",
+      "to": "o_fenster"
+    },
+    {
+      "id": "e14",
+      "from": "arm",
+      "fromPort": "out",
+      "to": "l_bwg"
+    },
+    {
+      "id": "e15",
+      "from": "l_bwg",
+      "fromPort": "each",
+      "to": "w_bwg"
+    },
+    {
+      "id": "e16",
+      "from": "w_bwg",
+      "fromPort": "out",
+      "to": "n_bwg"
+    },
+    {
+      "id": "e17",
+      "from": "n_bwg",
+      "fromPort": "out",
+      "to": "o_bwg"
+    },
+    {
+      "id": "e18",
+      "from": "arm",
+      "fromPort": "out",
+      "to": "l_bwk"
+    },
+    {
+      "id": "e19",
+      "from": "l_bwk",
+      "fromPort": "each",
+      "to": "w_bwk"
+    },
+    {
+      "id": "e20",
+      "from": "w_bwk",
+      "fromPort": "out",
+      "to": "n_bwk"
+    },
+    {
+      "id": "e21",
+      "from": "n_bwk",
+      "fromPort": "out",
+      "to": "o_bwk"
+    }
+  ]
+}

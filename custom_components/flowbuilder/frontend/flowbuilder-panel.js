@@ -1,6 +1,6 @@
 /* Flow Builder – grafischer Drag-&-Drop-Editor (ohne Build-Schritt, reines Web Component) */
 
-const FRONTEND_VERSION = '0.5.1';
+const FRONTEND_VERSION = '0.6.0';
 
 const h = (tag, attrs = {}, ...kids) => {
   const el = document.createElement(tag);
@@ -46,6 +46,16 @@ const NODE_TYPES = {
       u.text('Schwelle: über … (optional)', c, 'above', { hint: 'löst aus, wenn der Wert diese Zahl überschreitet' }),
       u.text('Schwelle: unter … (optional)', c, 'below', { hint: 'löst aus, wenn der Wert diese Zahl unterschreitet (z. B. Batterie < 20)' }),
       u.number('Wert halten für … Sekunden', c, 'for_seconds', { hint: '0 = sofort auslösen' }),
+    ],
+  },
+  trigger_event: {
+    cat: 'trigger', label: 'Ereignis (Event)', icon: 'mdi:lightning-bolt-circle', color: '#f59e0b',
+    desc: 'Startet bei einem Home-Assistant-Ereignis, z. B. Tastendruck eines Zigbee-Buttons',
+    defaults: () => ({ event_type: '', event_data: '' }),
+    summary: (c) => (c.event_type || 'Ereignistyp wählen …') + (c.event_data ? ` · ${typeof c.event_data === 'string' ? c.event_data : JSON.stringify(c.event_data)}` : ''),
+    form: (u, c) => [
+      u.text('Ereignistyp', c, 'event_type', { hint: 'z. B. zha_event, deconz_event, mqtt_event. Zu finden unter Entwicklerwerkzeuge → Ereignisse → „Auf Ereignisse hören“.' }),
+      u.textarea('Ereignisdaten (JSON, optional)', c, 'event_data', { hint: 'Nur wenn alle diese Werte im Ereignis stehen, startet der Ablauf. Beispiel: {"press_type": 2}. Leer = jedes Ereignis dieses Typs.' }),
     ],
   },
   trigger_time: {
@@ -923,6 +933,10 @@ class FlowBuilderPanel extends HTMLElement {
       (c.entities || []).filter((e) => !known(e)).forEach((e) => out.push(`Gerät „${e}“ existiert nicht`));
     }
     if (t === 'action_notify' && !c.message) out.push('Nachricht ist leer');
+    if (t === 'trigger_event') {
+      if (!c.event_type) out.push('Ereignistyp fehlt');
+      if (typeof c.event_data === 'string' && c.event_data.trim()) { try { JSON.parse(c.event_data); } catch { out.push('Ereignisdaten sind kein gültiges JSON'); } }
+    }
     if (t === 'repeat' && c.mode === 'items' && !c.items) out.push('Liste ist leer');
     if (t === 'loop_until') {
       const conds = c.conditions || [];
