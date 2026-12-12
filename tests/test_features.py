@@ -515,3 +515,41 @@ async def test_overview_shows_running_and_last(hass, manager, freezer):
     await advance(hass, freezer, 11)
     ov = manager.async_overview()
     assert ov[0]["running"] == [] and ov[0]["last"]["status"] == "ok"
+
+
+# ---- Sicherheit -----------------------------------------------------------
+async def test_event_trigger_rejects_self_triggering_types(hass, manager):
+    import pytest
+
+    for etype in ("*", "flowbuilder_event"):
+        with pytest.raises(ValueError):
+            await manager.async_save_flow(flow([node("t", "trigger_event", event_type=etype)], []))
+
+
+async def test_fire_rate_limit_stops_runaway_flow(hass, manager):
+    calls = async_mock_service(hass, "notify", "test")
+    saved = await manager.async_save_flow(
+        flow([node("t", "trigger_manual"), notify("n")], [edge("t", "n")])
+    )
+    for _ in range(200):
+        manager.async_run_flow(saved)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert 0 < len(calls) <= 60
+
+
+async def test_sanitize_rejects_malformed_and_oversized(hass, manager):
+    import pytest
+
+    with pytest.raises(ValueError):
+        await manager.async_save_flow({"nodes": ["x"], "edges": []})
+    with pytest.raises(ValueError):
+        await manager.async_save_flow({"nodes": [], "edges": [1]})
+    big = flow([node("t", "trigger_manual", blob="x" * 2_000_000)], [])
+    with pytest.raises(ValueError):
+        await manager.async_save_flow(big)
+
+
+async def test_non_finite_numbers_are_ignored():
+    from custom_components.flowbuilder.engine import to_float
+
+    assert to_float("nan") is None and to_float("inf") is None and to_float("5") == 5.0

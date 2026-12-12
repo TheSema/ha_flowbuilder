@@ -10,7 +10,7 @@ from homeassistant.components import frontend, panel_custom, websocket_api
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, ServiceCall
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, Unauthorized
 from homeassistant.loader import async_get_integration
 
 from .const import DOMAIN, PANEL_URL, PLATFORMS, STATIC_URL
@@ -57,6 +57,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     )
 
     async def _run_flow(call: ServiceCall) -> None:
+        # Flows handeln mit Systemrechten: Nutzer ohne Adminrechte dürfen sie nicht starten.
+        if call.context.user_id:
+            user = await hass.auth.async_get_user(call.context.user_id)
+            if user is None or not user.is_admin:
+                raise Unauthorized(context=call.context)
         flow = manager.find_flow(call.data["flow"])
         if flow is None:
             raise HomeAssistantError(f"Flow '{call.data['flow']}' nicht gefunden")
