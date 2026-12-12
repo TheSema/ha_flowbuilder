@@ -71,8 +71,4 @@ npm install --no-save playwright && node tests/ui/ui.test.js   # Editor im Brows
 ```
 
 
-## Beispiel: Alarmschaltung
-
-`examples/alarmschaltung.json` (über „Import“ laden): Ein Tastendruck (Ereignis `zha_event`, Daten `{"press_type": 2}`) schaltet die Überwachung ein: 30 Sekunden Verzögerung, danach wird dauerhaft gemeldet, sobald „Sensor Tür“, „Sensor Fenster“, „Bewegungsmelder Gr.“ oder „Bewegungsmelder Kl.“ auf `on` springt – mit Name des Sensors und Uhrzeit. Derselbe Tastendruck schaltet die Überwachung wieder aus (auch während der 30 Sekunden und nach einem Alarm). Nach dem Import: Ereignistyp, Sensoren und Benachrichtigungsdienst an dein System anpassen.
-
 Im Ablauf steht `{{ loops_were_running }}` zur Verfügung: Anzahl der Schleifen, die beim erneuten Auslösen noch liefen – so lässt sich ein Taster als Ein/Aus-Schalter nutzen.
