@@ -373,14 +373,14 @@ svg.edges path.tmp{stroke:var(--fb-accent);stroke-dasharray:6 4}
 .tile{border:1px solid var(--fb-line);background:var(--fb-card);border-radius:12px;padding:10px 18px;min-width:120px;cursor:pointer;display:flex;flex-direction:column;align-items:flex-start;color:var(--fb-text)}
 .tile b{font-size:26px}.tile span{font-size:12px;color:var(--fb-sub)}.tile.sel{border-color:var(--fb-accent);box-shadow:0 0 0 1px var(--fb-accent)}
 .tile.on b{color:#10b981}.tile.off b{color:var(--fb-sub)}.tile.run b{color:#f59e0b}
-.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:12px}
-.card{background:var(--fb-card);border:1px solid var(--fb-line);border-radius:12px;padding:14px;display:flex;flex-direction:column;gap:6px}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(290px,100%),1fr));gap:12px}
+.card{background:var(--fb-card);border:1px solid var(--fb-line);border-radius:12px;padding:14px;display:flex;flex-direction:column;gap:6px;min-width:0;overflow:hidden}
 .card.inactive{opacity:.72}.card.running{border-color:#f59e0b;box-shadow:0 0 0 1px #f59e0b}
-.chead{display:flex;justify-content:space-between;align-items:center;gap:8px}.cname{font-size:16px;overflow:hidden;text-overflow:ellipsis}
+.chead{display:flex;justify-content:space-between;align-items:center;gap:8px}.cname{font-size:16px;min-width:0;overflow-wrap:anywhere}
 .cstat{display:flex;gap:6px;flex-wrap:wrap}.chip{font-size:12px;border-radius:12px;padding:2px 10px;background:var(--fb-bg);border:1px solid var(--fb-line)}
 .chip.on{color:#10b981;border-color:#10b981}.chip.run{color:#b45309;border-color:#f59e0b;animation:fbpulse 1.4s infinite}.chip.wait{color:#6366f1;border-color:#6366f1}
 @keyframes fbpulse{50%{opacity:.45}}
-.csub{font-size:12.5px;color:var(--fb-sub)}.cact{display:flex;gap:6px;margin-top:6px}
+.csub{font-size:12.5px;color:var(--fb-sub);min-width:0;overflow-wrap:anywhere}.cact{display:flex;gap:6px;margin-top:6px}
 .dempty{text-align:center;color:var(--fb-sub);padding:60px 0}
 
 .menu,.fab,.sheetx{display:none}

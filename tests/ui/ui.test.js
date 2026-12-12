@@ -274,6 +274,15 @@ const assert = require('assert');
   await p.waitForTimeout(300);
   assert.doesNotMatch(await click('.dash').innerText(), /null/, 'keine „null“-Anzeige');
   assert.equal(await click('.card').count(), 1, 'eine Karte');
+  // Lange Gerätenamen ohne Leerzeichen dürfen nicht über den Kartenrand hinausragen
+  const overflow = await p.evaluate(() => {
+    const card = document.querySelector('flowbuilder-panel').shadowRoot.querySelector('.card');
+    card.style.width = '290px';
+    const sub = card.querySelector('.csub');
+    sub.textContent = '⚡ ' + 'sensor.schlafzimmer_ikea_alpstuga_air_quality_monitor_temperatur_'.repeat(4);
+    return [card, ...card.querySelectorAll('*')].filter((e) => e.scrollWidth > e.clientWidth + 1 && e.clientWidth > 0).map((e) => e.className);
+  });
+  assert.deepEqual(overflow, [], 'Karteninhalt ragt über den Rand: ' + overflow);
   const tileNum = (k) => click(`.tile[data-filter="${k}"] b`).innerText();
   assert.equal(await tileNum('all'), '1');
   const wasOn = await p.evaluate(() => window.saved[0].enabled);
