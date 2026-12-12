@@ -1,5 +1,7 @@
 # Flow Builder für Home Assistant
 
+<p align="center"><img src="custom_components/flowbuilder/brand/icon@2x.png" width="128" alt="Flow Builder"></p>
+
 > [!WARNING]
 > **KI-generierter Code („vibe coded“).** Diese Integration wurde vollständig mit einer KI erstellt und nur automatisiert getestet –
 > nicht in einer echten Home-Assistant-Installation und nicht von einem Menschen geprüft. Sie kann Fehler enthalten und Geräte
